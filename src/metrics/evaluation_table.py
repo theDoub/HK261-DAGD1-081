@@ -21,6 +21,8 @@ ROW_KEY_ALIASES = {
     "state",
     "territory",
 }
+MIN_CONTAINED_IDENTITY_TOKENS = 2
+MIN_CONTAINED_IDENTITY_CHARACTERS = 8
 
 DETACHED_UNIT_RE = re.compile(
     r"(?:\s+(?:percent|percentage|pct|usd|eur|dollars?|euros?|million|millions|"
@@ -92,6 +94,80 @@ def _levenshtein(left: str, right: str) -> float:
             ))
         previous = current
     return previous[-1] / max(len(left), len(right))
+
+
+def _contains_complete_identity(shorter: str, longer: str) -> bool:
+    shorter_key = normalize_header_match_text(shorter)
+    longer_key = normalize_header_match_text(longer)
+    if not shorter_key or len(shorter_key) >= len(longer_key):
+        return False
+
+    identity_tokens = shorter_key.split()
+    if (
+        len(identity_tokens) < MIN_CONTAINED_IDENTITY_TOKENS
+        and len(shorter_key) < MIN_CONTAINED_IDENTITY_CHARACTERS
+    ):
+        return False
+
+    return f" {shorter_key} " in f" {longer_key} "
+
+
+def _contained_identity_candidates(
+    label: Any,
+    candidates: List[Any],
+) -> List[int]:
+    matches = []
+    for index, candidate in enumerate(candidates):
+        if (
+            _contains_complete_identity(label, candidate)
+            or _contains_complete_identity(candidate, label)
+        ):
+            matches.append(index)
+    return matches
+
+
+def _contained_identity_owners(
+    labels: List[Any],
+    candidates: List[Any],
+) -> Dict[int, List[int]]:
+    owners: Dict[int, List[int]] = {}
+    for label_index, label in enumerate(labels):
+        for candidate_index in _contained_identity_candidates(label, candidates):
+            owners.setdefault(candidate_index, []).append(label_index)
+    return owners
+
+
+def _axis_mapping(
+    prediction_labels: List[Any],
+    gold_labels: List[Any],
+    matches: Dict[int, Tuple[int, str]],
+    role: str,
+) -> Dict[str, Dict[str, Any]]:
+    mapping: Dict[str, Dict[str, Any]] = {}
+    for prediction_index, prediction_label in enumerate(prediction_labels):
+        match = matches.get(prediction_index)
+        gold_label = gold_labels[match[0]] if match is not None else None
+        normalized_prediction = normalize_header_match_text(prediction_label)
+        normalized_gold = (
+            normalize_header_match_text(gold_label)
+            if gold_label is not None
+            else None
+        )
+        tier = match[1] if match is not None else None
+        mapping[str(prediction_label)] = {
+            "gold_header": str(gold_label) if gold_label is not None else None,
+            "status": "mapped" if match is not None else "unmatched",
+            "tier": tier,
+            "distance": (
+                round(_levenshtein(normalized_prediction, normalized_gold), 6)
+                if tier == "fuzzy" and normalized_gold is not None
+                else (0.0 if match is not None else None)
+            ),
+            "normalized_prediction": normalized_prediction,
+            "normalized_gold": normalized_gold,
+            "role": role,
+        }
+    return mapping
 
 
 def map_headers(
@@ -273,6 +349,12 @@ def _unique_axis_match(
         if len(acronym_matches) == 1:
             return acronym_matches[0], "acronym"
 
+    contained_matches = _contained_identity_candidates(label, candidates)
+    if len(contained_matches) == 1:
+        return contained_matches[0], "contained_identity"
+    if len(contained_matches) > 1:
+        return None
+
     distances = [
         (index, _levenshtein(label_key, normalize_header_match_text(candidate)))
         for index, candidate in enumerate(candidates)
@@ -307,16 +389,52 @@ def transpose_candidate(pred: TableSchema, gold: TableSchema) -> Tuple[bool, Opt
 
     column_matches: Dict[int, Tuple[int, str]] = {}
     used_pred_columns: set[int] = set()
+    identity_conflicts: List[Dict[str, Any]] = []
+    row_key_identity_owners = _contained_identity_owners(
+        gold_row_keys,
+        pred_headers,
+    )
     for gold_index, gold_key in enumerate(gold_row_keys):
         match = _unique_axis_match(gold_key, pred_headers)
         if match is not None:
             pred_column_index = match[0] + 1
-            if pred_column_index not in used_pred_columns:
+            owners = row_key_identity_owners.get(match[0], [])
+            if match[1] == "contained_identity" and len(owners) > 1:
+                identity_conflicts.append({
+                    "axis": "row_key",
+                    "gold_label": str(gold_key),
+                    "gold_candidates": [
+                        str(gold_row_keys[index]) for index in owners
+                    ],
+                    "prediction_label": str(pred_headers[match[0]]),
+                })
+            elif pred_column_index not in used_pred_columns:
                 column_matches[gold_index] = (pred_column_index, match[1])
                 used_pred_columns.add(pred_column_index)
+        elif len(_contained_identity_candidates(gold_key, pred_headers)) > 1:
+            identity_conflicts.append({
+                "axis": "row_key",
+                "gold_label": str(gold_key),
+                "prediction_labels": [
+                    str(pred_headers[index])
+                    for index in _contained_identity_candidates(gold_key, pred_headers)
+                ],
+            })
 
     row_matches: Dict[int, Tuple[int, str]] = {}
     used_pred_rows: set[int] = set()
+    all_pred_row_indices = [
+        index for index, row in enumerate(pred.rows) if row
+    ]
+    all_pred_row_labels = [pred.rows[index][0] for index in all_pred_row_indices]
+    measure_identity_owners = _contained_identity_owners(
+        gold_headers,
+        all_pred_row_labels,
+    )
+    pred_row_axis_indices = {
+        row_index: axis_index
+        for axis_index, row_index in enumerate(all_pred_row_indices)
+    }
     for gold_header_index, gold_header in enumerate(gold_headers):
         candidate_indices = [
             index for index, row in enumerate(pred.rows)
@@ -326,8 +444,34 @@ def transpose_candidate(pred: TableSchema, gold: TableSchema) -> Tuple[bool, Opt
         match = _unique_axis_match(gold_header, candidate_labels)
         if match is not None:
             pred_row_index = candidate_indices[match[0]]
-            row_matches[gold_header_index] = (pred_row_index, match[1])
-            used_pred_rows.add(pred_row_index)
+            owners = measure_identity_owners.get(
+                pred_row_axis_indices[pred_row_index],
+                [],
+            )
+            if match[1] == "contained_identity" and len(owners) > 1:
+                identity_conflicts.append({
+                    "axis": "measure",
+                    "gold_label": str(gold_header),
+                    "gold_candidates": [
+                        str(gold_headers[index]) for index in owners
+                    ],
+                    "prediction_label": str(pred.rows[pred_row_index][0]),
+                })
+            else:
+                row_matches[gold_header_index] = (pred_row_index, match[1])
+                used_pred_rows.add(pred_row_index)
+        elif len(_contained_identity_candidates(gold_header, candidate_labels)) > 1:
+            identity_conflicts.append({
+                "axis": "measure",
+                "gold_label": str(gold_header),
+                "prediction_labels": [
+                    str(candidate_labels[index])
+                    for index in _contained_identity_candidates(
+                        gold_header,
+                        candidate_labels,
+                    )
+                ],
+            })
 
     matched_cross_axis = len(column_matches) + len(row_matches)
     if matched_cross_axis == 0:
@@ -335,6 +479,7 @@ def transpose_candidate(pred: TableSchema, gold: TableSchema) -> Tuple[bool, Opt
             "shape_compatible": True,
             "matched_cross_axis": 0,
             "header_mapping": {},
+            "identity_conflicts": identity_conflicts,
         }
 
     normalized_headers = [
@@ -407,12 +552,26 @@ def transpose_candidate(pred: TableSchema, gold: TableSchema) -> Tuple[bool, Opt
         rows=normalized_rows,
         metadata=copy.deepcopy(pred.metadata),
     )
-    row_key_mapping = map_headers(pred_headers, gold_row_keys)
-    measure_header_mapping = map_headers(pred_row_keys, gold_headers)
-    for mapping in row_key_mapping.values():
-        mapping["role"] = "row_key"
-    for mapping in measure_header_mapping.values():
-        mapping["role"] = "measure"
+    row_key_axis_matches = {
+        pred_column_index - 1: (gold_index, tier)
+        for gold_index, (pred_column_index, tier) in column_matches.items()
+    }
+    measure_axis_matches = {
+        pred_row_axis_indices[pred_row_index]: (gold_index, tier)
+        for gold_index, (pred_row_index, tier) in row_matches.items()
+    }
+    row_key_mapping = _axis_mapping(
+        pred_headers,
+        gold_row_keys,
+        row_key_axis_matches,
+        "row_key",
+    )
+    measure_header_mapping = _axis_mapping(
+        pred_row_keys,
+        gold_headers,
+        measure_axis_matches,
+        "measure",
+    )
     header_mapping = dict(row_key_mapping)
     header_mapping.update(measure_header_mapping)
     evidence = {
@@ -426,6 +585,7 @@ def transpose_candidate(pred: TableSchema, gold: TableSchema) -> Tuple[bool, Opt
         "row_key_mapping": row_key_mapping,
         "measure_header_mapping": measure_header_mapping,
         "prediction_measure_columns": len(pred.rows),
+        "identity_conflicts": identity_conflicts,
     }
     return True, evaluation, evidence
 
@@ -610,5 +770,8 @@ def build_evaluation_result(
         "header_unmatched": len(unmatched_measure_headers),
         "unit_normalized": len(unit_normalization),
         "unit_normalization": copy.deepcopy(unit_normalization),
+        "identity_conflicts": copy.deepcopy(
+            candidate_evidence.get("identity_conflicts", [])
+        ),
         "candidate_evidence": candidate_evidence,
     }

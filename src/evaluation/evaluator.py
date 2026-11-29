@@ -26,6 +26,25 @@ from src.models.harness import ExtractionResult, VLMTableHarness
 logger = logging.getLogger(__name__)
 
 
+def confirm_transpose(
+    evaluation_result: Dict[str, Any],
+    before_rms: Dict[str, float],
+    after_rms: Dict[str, float],
+) -> bool:
+    """Confirm transpose only when cross-axis, metric, and structural evidence agree."""
+    candidate_evidence = evaluation_result.get("candidate_evidence", {})
+    return bool(
+        evaluation_result.get("transpose_candidate")
+        and candidate_evidence.get("matched_cross_axis", 0) >= 2
+        and not candidate_evidence.get("identity_conflicts")
+        and after_rms["f1"] >= before_rms["f1"]
+        and evaluation_result.get("missing_rows", 0) == 0
+        and evaluation_result.get("extra_rows", 0) == 0
+        and evaluation_result.get("missing_columns", 0) == 0
+        and evaluation_result.get("extra_columns", 0) == 0
+    )
+
+
 def categorize_error(
     pred_table: Optional[TableSchema],
     gt_table: TableSchema,
@@ -149,14 +168,10 @@ class PipelineEvaluator:
                 if evaluation_result["transpose_candidate"]
                 else dict(rms)
             )
-            matched_cross_axis = evaluation_result["candidate_evidence"].get(
-                "matched_cross_axis",
-                0,
-            )
-            evaluation_result["transpose_confirmed"] = bool(
-                evaluation_result["transpose_candidate"]
-                and matched_cross_axis >= 2
-                and after_rms["f1"] >= before_rms["f1"]
+            evaluation_result["transpose_confirmed"] = confirm_transpose(
+                evaluation_result,
+                before_rms,
+                after_rms,
             )
             evaluation_result["before_rms_f1"] = before_rms["f1"]
             evaluation_result["after_rms_f1"] = after_rms["f1"]
@@ -287,6 +302,11 @@ class PipelineEvaluator:
             ),
             "unit_normalization": (
                 evaluation_result["unit_normalization"]
+                if evaluation_result is not None
+                else []
+            ),
+            "identity_conflicts": (
+                evaluation_result["identity_conflicts"]
                 if evaluation_result is not None
                 else []
             ),

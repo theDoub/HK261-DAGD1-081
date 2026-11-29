@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence
 
 from src.data_loader.loader import ChartDataLoader, ChartDatasetItem
-from src.evaluation.evaluator import categorize_error
+from src.evaluation.evaluator import categorize_error, confirm_transpose
 from src.format.schema import TableSchema
 from src.metrics.table_metrics import (
     compute_rms_f1,
@@ -258,13 +258,10 @@ def evaluate_gate2(
                 if evaluation_result["transpose_candidate"]
                 else dict(rms)
             )
-            matched_cross_axis = evaluation_result["candidate_evidence"].get(
-                "matched_cross_axis", 0
-            )
-            evaluation_result["transpose_confirmed"] = bool(
-                evaluation_result["transpose_candidate"]
-                and matched_cross_axis >= 2
-                and after_rms["f1"] >= before_rms["f1"]
+            evaluation_result["transpose_confirmed"] = confirm_transpose(
+                evaluation_result,
+                before_rms,
+                after_rms,
             )
             evaluation_result["before_rms_f1"] = before_rms["f1"]
             evaluation_result["after_rms_f1"] = after_rms["f1"]
@@ -363,6 +360,11 @@ def evaluate_gate2(
             ),
             "unit_normalization": (
                 evaluation_result["unit_normalization"]
+                if evaluation_result is not None
+                else []
+            ),
+            "identity_conflicts": (
+                evaluation_result["identity_conflicts"]
                 if evaluation_result is not None
                 else []
             ),

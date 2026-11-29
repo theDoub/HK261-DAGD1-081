@@ -63,6 +63,8 @@ qwen:
     - Use exact legend labels for multi-series headers/rows. Country names used as line-series labels belong under "Entity"; country names used as individual categories belong under "Country".
     - Keep values numeric; do not repeat units or percent signs in cells. Read printed data labels when present. For an unlabeled plotted point or bar, estimate its value from the axis ticks instead of leaving its cell blank. Do not invent values for categories or points that are not plotted.
     - Extract each plotted category and value once, in chart order, and keep every row the same length. Before answering, verify that line charts have series as rows, while time-category bar charts have years as rows.
+    - Preserve exact visible title phrases and measure text. Do not abbreviate a full measure to an acronym, promote a title or axis tick to an unrelated legend label, or change the layout merely because only one entity is shown.
+    - Keep units in the measure header, not repeated numeric cells. Include each plotted value once; estimate only visible unlabeled marks from axis ticks and do not invent unplotted values.
   prompt_linearized: |
     Convert the chart into one complete DePlot-style linearized table. Output only the linearized table.
 
@@ -86,6 +88,8 @@ qwen:
     - Keep values numeric and omit units and percent signs from cells. Read printed data labels when present. For an unlabeled plotted point or bar, estimate its value from the axis ticks instead of leaving the cell blank. Do not invent values for categories or points that are not plotted.
     - Extract each plotted category and value once, in chart order. Before answering, verify that line charts have series as rows and time-category bars have years as rows.
     - Do not add Markdown separators, prose, code fences, or any text outside the linearized representation.
+    - Preserve exact visible title phrases and measure text. Do not abbreviate a full measure to an acronym, promote a title or axis tick to an unrelated legend label, or change the layout merely because only one entity is shown.
+    - Keep units in the measure header, not repeated numeric cells. Include each plotted value once; estimate only visible unlabeled marks from axis ticks and do not invent unplotted values.
   prompt: |
     Convert the chart into one complete GitHub-Flavored Markdown table. Output only the table.
 
@@ -115,6 +119,8 @@ qwen:
     - Use exact legend labels for multi-series headers/rows. Country names used as line-series labels belong under "Entity"; country names used as individual categories belong under "Country".
     - Keep values numeric; do not repeat units or percent signs in cells. Read printed data labels when present. For an unlabeled plotted point or bar, estimate its value from the axis ticks instead of leaving its cell blank. Do not invent values for categories or points that are not plotted.
     - Extract each plotted category and value once, in chart order, and keep every row the same length. Before answering, verify that line charts have series as rows, while time-category bar charts have years as rows.
+    - Preserve exact visible title phrases and measure text. Do not abbreviate a full measure to an acronym, promote a title or axis tick to an unrelated legend label, or change the layout merely because only one entity is shown.
+    - Keep units in the measure header, not repeated numeric cells. Include each plotted value once; estimate only visible unlabeled marks from axis ticks and do not invent unplotted values.
 
 # Module B2 & B6: Metrics & Evaluation
 evaluation:
