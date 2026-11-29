@@ -22,6 +22,7 @@ from src.metrics.table_metrics import (
     compute_rnss,
     compute_value_recall_at_5,
 )
+from src.metrics.evaluation_table import build_evaluation_result
 from src.models.harness import (
     ClaudeVLMBackend,
     DePlotBackend,
@@ -244,12 +245,38 @@ def evaluate_gate2(
             rms = compute_rms_f1(pred_table, gt_table)
             rnss = compute_rnss(pred_table, gt_table)
             recall = compute_value_recall_at_5(pred_table, gt_table)
+            evaluation_result = build_evaluation_result(pred_table, gt_table)
+            before_rms = compute_rms_f1(
+                pred_table, gt_table, allow_transpose=False
+            )
+            after_rms = (
+                compute_rms_f1(
+                    evaluation_result["evaluation_prediction"],
+                    gt_table,
+                    allow_transpose=False,
+                )
+                if evaluation_result["transpose_candidate"]
+                else dict(rms)
+            )
+            matched_cross_axis = evaluation_result["candidate_evidence"].get(
+                "matched_cross_axis", 0
+            )
+            evaluation_result["transpose_confirmed"] = bool(
+                evaluation_result["transpose_candidate"]
+                and matched_cross_axis >= 2
+                and after_rms["f1"] >= before_rms["f1"]
+            )
+            evaluation_result["before_rms_f1"] = before_rms["f1"]
+            evaluation_result["after_rms_f1"] = after_rms["f1"]
         else:
             rms = {"precision": 0.0, "recall": 0.0, "f1": 0.0}
             rnss = 0.0
             recall = 0.0
+            evaluation_result = None
 
-        error_bucket = categorize_error(pred_table, gt_table, rms["f1"])
+        error_bucket = categorize_error(
+            pred_table, gt_table, rms["f1"], evaluation_result
+        )
 
         record = {
             "sample_id": sample_id,
@@ -264,6 +291,46 @@ def evaluate_gate2(
             "extraction_time_sec": round(elapsed, 3),
             "raw_text": extract_res.raw_text,
             "error_message": extract_res.error_message,
+            "header_mapping": (
+                evaluation_result["header_mapping"]
+                if evaluation_result is not None
+                else {}
+            ),
+            "transpose_candidate": (
+                evaluation_result["transpose_candidate"]
+                if evaluation_result is not None
+                else False
+            ),
+            "transpose_confirmed": (
+                evaluation_result["transpose_confirmed"]
+                if evaluation_result is not None
+                else False
+            ),
+            "matched_cells": (
+                evaluation_result["matched_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_cells": (
+                evaluation_result["missing_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_cells": (
+                evaluation_result["extra_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "before_rms_f1": (
+                evaluation_result["before_rms_f1"]
+                if evaluation_result is not None
+                else 0.0
+            ),
+            "after_rms_f1": (
+                evaluation_result["after_rms_f1"]
+                if evaluation_result is not None
+                else 0.0
+            ),
         }
         records.append(record)
 

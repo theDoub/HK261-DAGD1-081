@@ -20,6 +20,7 @@ from src.metrics.table_metrics import (
     compute_rnss,
     compute_value_recall_at_5,
 )
+from src.metrics.evaluation_table import build_evaluation_result
 from src.models.harness import ExtractionResult, VLMTableHarness
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ def categorize_error(
     pred_table: Optional[TableSchema],
     gt_table: TableSchema,
     f1_score: float,
+    evaluation_result: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Classifies extraction failures into actionable diagnosis buckets.
 
@@ -52,6 +54,25 @@ def categorize_error(
 
     if pred_table is None or len(pred_table.rows) == 0 or len(pred_table.columns) == 0:
         return "missing_data"
+
+    if evaluation_result and (
+        not evaluation_result.get("transpose_candidate")
+        or evaluation_result.get("transpose_confirmed")
+    ):
+        if evaluation_result.get("transpose_confirmed") and f1_score < 0.8:
+            return "structural_error"
+        if evaluation_result.get("unmatched_prediction_headers"):
+            coverage = 1.0 - (
+                len(evaluation_result["unmatched_prediction_headers"])
+                / max(len(pred_table.columns), 1)
+            )
+            if coverage < 0.5:
+                return "header_mismatch"
+        if (
+            evaluation_result["missing_cells"] > 0
+            or evaluation_result["extra_cells"] > 0
+        ):
+            return "structural_error"
 
     pred_cols = set(c.strip().lower() for c in pred_table.columns)
     gt_cols = set(c.strip().lower() for c in gt_table.columns)
@@ -114,14 +135,38 @@ class PipelineEvaluator:
             rms = compute_rms_f1(pred_table, gt_table)
             rnss = compute_rnss(pred_table, gt_table)
             val_recall = compute_value_recall_at_5(pred_table, gt_table)
+            evaluation_result = build_evaluation_result(pred_table, gt_table)
+            before_rms = compute_rms_f1(
+                pred_table,
+                gt_table,
+                allow_transpose=False,
+            )
+            candidate_table = evaluation_result["evaluation_prediction"]
+            after_rms = (
+                compute_rms_f1(candidate_table, gt_table, allow_transpose=False)
+                if evaluation_result["transpose_candidate"]
+                else dict(rms)
+            )
+            matched_cross_axis = evaluation_result["candidate_evidence"].get(
+                "matched_cross_axis",
+                0,
+            )
+            evaluation_result["transpose_confirmed"] = bool(
+                evaluation_result["transpose_candidate"]
+                and matched_cross_axis >= 2
+                and after_rms["f1"] >= before_rms["f1"]
+            )
+            evaluation_result["before_rms_f1"] = before_rms["f1"]
+            evaluation_result["after_rms_f1"] = after_rms["f1"]
         else:
             rms = {"precision": 0.0, "recall": 0.0, "f1": 0.0}
             rnss = 0.0
             val_recall = 0.0
+            evaluation_result = None
 
         # Step 3: Categorize Error
         error_bucket = (
-            categorize_error(pred_table, gt_table, rms["f1"])
+            categorize_error(pred_table, gt_table, rms["f1"], evaluation_result)
             if gt_table is not None
             else "missing_data"
         )
@@ -143,6 +188,71 @@ class PipelineEvaluator:
             "value_recall_at_5": val_recall,
             "error_category": error_bucket,
             "error_message": extract_res.error_message,
+            "original_prediction": (
+                evaluation_result["original_prediction"].to_dict()
+                if evaluation_result is not None
+                else (pred_table.to_dict() if pred_table is not None else None)
+            ),
+            "original_gold": (
+                evaluation_result["original_gold"].to_dict()
+                if evaluation_result is not None
+                else (gt_table.to_dict() if gt_table is not None else None)
+            ),
+            "evaluation_prediction": (
+                evaluation_result["evaluation_prediction"].to_dict()
+                if evaluation_result is not None
+                else None
+            ),
+            "header_mapping": (
+                evaluation_result["header_mapping"]
+                if evaluation_result is not None
+                else {}
+            ),
+            "unmatched_prediction_headers": (
+                evaluation_result["unmatched_prediction_headers"]
+                if evaluation_result is not None
+                else []
+            ),
+            "missing_gold_headers": (
+                evaluation_result["missing_gold_headers"]
+                if evaluation_result is not None
+                else []
+            ),
+            "transpose_candidate": (
+                evaluation_result["transpose_candidate"]
+                if evaluation_result is not None
+                else False
+            ),
+            "transpose_confirmed": (
+                evaluation_result["transpose_confirmed"]
+                if evaluation_result is not None
+                else False
+            ),
+            "matched_cells": (
+                evaluation_result["matched_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_cells": (
+                evaluation_result["missing_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_cells": (
+                evaluation_result["extra_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "before_rms_f1": (
+                evaluation_result.get("before_rms_f1", rms["f1"])
+                if evaluation_result is not None
+                else 0.0
+            ),
+            "after_rms_f1": (
+                evaluation_result.get("after_rms_f1", rms["f1"])
+                if evaluation_result is not None
+                else 0.0
+            ),
         }
 
     def evaluate_dataset(

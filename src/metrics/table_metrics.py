@@ -12,8 +12,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from src.format.parser import normalize_header
 from src.format.schema import TableSchema, TableTriplet
+from src.metrics.evaluation_table import transpose_candidate
 
 
 def normalized_levenshtein(s1: str, s2: str) -> float:
@@ -174,64 +174,14 @@ def _values_equal(left: Any, right: Any) -> bool:
     return _normalized_label(left) == _normalized_label(right)
 
 
-def _best_label_match(
-    label: Any,
-    candidates: List[Any],
-) -> Optional[int]:
-    """Find an exact label match, or a unique close header match."""
-    label_key = _normalized_label(label)
-    exact = [
-        i
-        for i, candidate in enumerate(candidates)
-        if _normalized_label(candidate) == label_key
-    ]
-    if len(exact) == 1:
-        return exact[0]
-
-    close: List[Tuple[int, float]] = []
-    for i, candidate in enumerate(candidates):
-        nl = normalized_levenshtein(label_key, _normalized_label(candidate))
-        if nl <= 0.5:
-            close.append((i, nl))
-    if len(close) == 1:
-        return close[0][0]
-    return None
-
-
 def _cross_axis_evidence(pred: TableSchema, gold: TableSchema) -> bool:
-    """Detect transpose from one clear cross-axis match and compatible dimensions."""
-    if len(pred.columns) < 2 or len(gold.columns) < 2:
-        return False
-    if not pred.rows or not gold.rows:
-        return False
-
-    pred_headers = pred.columns[1:]
-    gold_row_keys = [row[0] for row in gold.rows if row]
-    pred_row_keys = [row[0] for row in pred.rows if row]
-    gold_headers = gold.columns[1:]
-
-    def overlap_ratio(left: List[Any], right: List[Any]) -> float:
-        left_set = {_normalized_label(v) for v in left}
-        right_set = {_normalized_label(v) for v in right}
-        overlap = left_set & right_set
-        if not overlap:
-            return 0.0
-        return len(overlap) / max(1, min(len(left_set), len(right_set)))
-
-    def dimensions_compatible(left: int, right: int) -> bool:
-        if left < 1 or right < 1:
-            return False
-        return min(left, right) / max(left, right) >= 0.5
-
-    evidence_1 = overlap_ratio(pred_headers, gold_row_keys) >= 0.5
-    evidence_2 = overlap_ratio(pred_row_keys, gold_headers) >= 0.5
-    dimensions_1 = (
-        dimensions_compatible(len(pred_headers), len(gold_row_keys))
-        and dimensions_compatible(len(pred_row_keys), len(gold_headers))
+    """Detect a structurally meaningful transpose candidate."""
+    candidate, _, evidence = transpose_candidate(pred, gold)
+    return bool(
+        candidate
+        and evidence.get("matched_cross_axis", 0) > 0
+        and evidence.get("shape_compatible", False)
     )
-    if not dimensions_1:
-        return False
-    return evidence_1 or evidence_2
 
 
 def _normalize_confirmed_transpose(pred: TableSchema, gold: TableSchema) -> TableSchema:
@@ -240,106 +190,8 @@ def _normalize_confirmed_transpose(pred: TableSchema, gold: TableSchema) -> Tabl
     Matched axes are aligned while unmatched gold and predicted axes are retained
     as None-bearing gold orientation rows/columns, so they affect recall/precision.
     """
-    if not _cross_axis_evidence(pred, gold):
-        return pred
-
-    gold_row_keys = [row[0] for row in gold.rows if row]
-    gold_headers = gold.columns[1:]
-
-    pred_column_by_gold_row: Dict[int, int] = {}
-    used_pred_columns: set[int] = set()
-    for gold_row_index, gold_key in enumerate(gold_row_keys):
-        match = _best_label_match(gold_key, pred.columns[1:])
-        if match is not None:
-            pred_column_index = match + 1
-            pred_column_by_gold_row[gold_row_index] = pred_column_index
-            used_pred_columns.add(pred_column_index)
-
-    pred_row_by_gold_header: Dict[int, int] = {}
-    used_pred_rows: set[int] = set()
-    for gold_header_index, gold_header in enumerate(gold_headers):
-        candidate_indices = [
-            i for i, row in enumerate(pred.rows)
-            if row and i not in used_pred_rows
-        ]
-        pred_row_labels = [pred.rows[i][0] for i in candidate_indices]
-        match = _best_label_match(gold_header, pred_row_labels)
-        if match is not None:
-            pred_row_index = candidate_indices[match]
-            pred_row_by_gold_header[gold_header_index] = pred_row_index
-            used_pred_rows.add(pred_row_index)
-
-    extra_pred_rows = [
-        i for i, row in enumerate(pred.rows)
-        if row and i not in used_pred_rows
-    ]
-    normalized_headers = list(gold_headers)
-    normalized_headers.extend(
-        normalize_header(str(pred.rows[i][0]))
-        for i in extra_pred_rows
-    )
-
-    normalized_rows: List[List[Any]] = []
-    for gold_row_index, gold_key in enumerate(gold_row_keys):
-        pred_column_index = pred_column_by_gold_row.get(gold_row_index)
-        row_values: List[Any] = [gold_key]
-        for gold_header_index in range(len(gold_headers)):
-            pred_row_index = pred_row_by_gold_header.get(gold_header_index)
-            value = None
-            if pred_row_index is not None and pred_column_index is not None:
-                pred_row = pred.rows[pred_row_index]
-                if pred_column_index < len(pred_row):
-                    value = pred_row[pred_column_index]
-            row_values.append(value)
-        for pred_row_index in extra_pred_rows:
-            value = None
-            if pred_column_index is not None:
-                pred_row = pred.rows[pred_row_index]
-                if pred_column_index < len(pred_row):
-                    value = pred_row[pred_column_index]
-            row_values.append(value)
-        normalized_rows.append(row_values)
-
-    # Keep predicted axis labels absent from gold as extra gold-orientation rows.
-    for pred_column_index, pred_header in enumerate(pred.columns[1:], start=1):
-        if pred_column_index in used_pred_columns:
-            continue
-        row_values: List[Any] = [pred_header]
-        for gold_header_index in range(len(gold_headers)):
-            pred_row_index = pred_row_by_gold_header.get(gold_header_index)
-            value = None
-            if pred_row_index is not None:
-                pred_row = pred.rows[pred_row_index]
-                if pred_column_index < len(pred_row):
-                    value = pred_row[pred_column_index]
-            row_values.append(value)
-        for pred_row_index in extra_pred_rows:
-            pred_row = pred.rows[pred_row_index]
-            row_values.append(
-                pred_row[pred_column_index]
-                if pred_column_index < len(pred_row)
-                else None
-            )
-        normalized_rows.append(row_values)
-
-    return TableSchema(
-        title=pred.title,
-        columns=[gold.columns[0], *normalized_headers],
-        rows=normalized_rows,
-        metadata=dict(pred.metadata),
-    )
-
-
-def _normalize_for_matching(
-    pred_table: Any,
-    gt_table: Any,
-) -> Tuple[Optional[TableSchema], Optional[TableSchema]]:
-    pred = _to_schema(pred_table)
-    gold = _to_schema(gt_table)
-    if pred is None or gold is None:
-        return None, None
-    pred = _normalize_confirmed_transpose(pred, gold)
-    return pred, gold
+    candidate, evaluation, _ = transpose_candidate(pred, gold)
+    return evaluation if candidate and evaluation is not None else pred
 
 
 def compute_rms_f1(
@@ -347,6 +199,7 @@ def compute_rms_f1(
     gt_table: Any,
     tau: float = 0.5,
     eps: float = 1e-6,
+    allow_transpose: bool = True,
 ) -> Dict[str, float]:
     """Computes RMS-F1 between predicted and ground-truth table triplets.
 
@@ -414,15 +267,19 @@ def compute_rms_f1(
         }
 
     if pred_schema is not None and gt_schema is not None:
-        candidates = [(pred_schema, gt_schema)]
-        if _cross_axis_evidence(pred_schema, gt_schema):
-            candidates.append(
-                (_normalize_confirmed_transpose(pred_schema, gt_schema), gt_schema)
-            )
-        return max(
-            (score_candidate(pred, gold) for pred, gold in candidates),
-            key=lambda result: result["f1"],
-        )
+        direct_score = score_candidate(pred_schema, gt_schema)
+        if allow_transpose and _cross_axis_evidence(pred_schema, gt_schema):
+            candidate_table = _normalize_confirmed_transpose(pred_schema, gt_schema)
+            candidate_score = score_candidate(candidate_table, gt_schema)
+            candidate, _, evidence = transpose_candidate(pred_schema, gt_schema)
+            matched_cross_axis = evidence.get("matched_cross_axis", 0)
+            if (
+                candidate
+                and matched_cross_axis >= 2
+                and candidate_score["f1"] >= direct_score["f1"]
+            ):
+                return candidate_score
+        return direct_score
 
     preds = _extract_triplets(pred_table)
     gts = _extract_triplets(gt_table)

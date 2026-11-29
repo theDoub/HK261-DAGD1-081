@@ -5,6 +5,8 @@ import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.format.parser import parse_csv_table, parse_markdown_table
+from src.metrics.evaluation_table import build_evaluation_result
+from src.metrics.table_metrics import compute_rms_f1
 
 UNIT_WORDS = {
     "%", "percent", "percentage", "rate", "share", "ratio", "proportion",
@@ -175,12 +177,50 @@ def analyze_mismatches(report_path: Path, data_dir: Path) -> Dict[str, Any]:
         with open(gold_csv_path, "r", encoding="utf-8") as gf:
             gold_table = parse_csv_table(gf.read())
 
-        cat, explanation = classify_mismatch_case(
-            pred_headers=pred_table.columns,
-            pred_rows=pred_table.rows,
-            gold_headers=gold_table.columns,
-            gold_rows=gold_table.rows,
+        evaluation = build_evaluation_result(pred_table, gold_table)
+        before_rms = compute_rms_f1(
+            pred_table, gold_table, allow_transpose=False
         )
+        after_rms = (
+            compute_rms_f1(
+                evaluation["evaluation_prediction"],
+                gold_table,
+                allow_transpose=False,
+            )
+            if evaluation["transpose_candidate"]
+            else dict(before_rms)
+        )
+        matched_cross_axis = evaluation["candidate_evidence"].get(
+            "matched_cross_axis", 0
+        )
+        transpose_confirmed = bool(
+            evaluation["transpose_candidate"]
+            and matched_cross_axis >= 2
+            and after_rms["f1"] >= before_rms["f1"]
+        )
+        evaluation["transpose_confirmed"] = transpose_confirmed
+        evaluation["before_rms_f1"] = before_rms["f1"]
+        evaluation["after_rms_f1"] = after_rms["f1"]
+
+        if transpose_confirmed:
+            cat = "(b) Bảng bị xoay (transpose)"
+            explanation = (
+                "Confirmed transpose: cross-axis structure and metric evidence "
+                "support a gold-oriented evaluation table."
+            )
+        else:
+            cat, explanation = classify_mismatch_case(
+                pred_headers=pred_table.columns,
+                pred_rows=pred_table.rows,
+                gold_headers=gold_table.columns,
+                gold_rows=gold_table.rows,
+            )
+            if cat == "(b) Bảng bị xoay (transpose)":
+                cat = "(d) Sai thật (true mismatch)"
+                explanation = (
+                    "Heuristic transpose candidate is not confirmed by structural "
+                    "mapping and RMS-F1 evidence."
+                )
 
         category_counts[cat] += 1
         gold_headers_normalized = {header.strip().casefold() for header in gold_table.columns}
@@ -200,6 +240,19 @@ def analyze_mismatches(report_path: Path, data_dir: Path) -> Dict[str, Any]:
             "header_label_case": is_synonym_or_paraphrase(pred_table.columns, gold_table.columns),
             "unit_or_title_case": is_unit_or_title(pred_table.columns, gold_table.columns),
             "f1": record.get("rms_f1", 0.0),
+            "transpose_candidate": evaluation["transpose_candidate"],
+            "transpose_confirmed": transpose_confirmed,
+            "shape": {
+                "prediction": [len(pred_table.rows), len(pred_table.columns)],
+                "gold": [len(gold_table.rows), len(gold_table.columns)],
+            },
+            "header_mapping": evaluation["header_mapping"],
+            "matched_cells": evaluation["matched_cells"],
+            "missing_cells": evaluation["missing_cells"],
+            "extra_cells": evaluation["extra_cells"],
+            "before_rms_f1": before_rms["f1"],
+            "after_rms_f1": after_rms["f1"],
+            "candidate_evidence": evaluation["candidate_evidence"],
             "rnss": record.get("rnss", 0.0),
             "value_recall_5": record.get("value_recall_at_5", 0.0),
             "explanation": explanation
