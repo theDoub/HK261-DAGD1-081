@@ -321,6 +321,51 @@ def evaluate_gate2(
                 if evaluation_result is not None
                 else 0
             ),
+            "key_alias_mapped": (
+                evaluation_result["key_alias_mapped"]
+                if evaluation_result is not None
+                else False
+            ),
+            "header_mapped": (
+                evaluation_result["header_mapped"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "header_unmatched": (
+                evaluation_result["header_unmatched"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_rows": (
+                evaluation_result["missing_rows"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_rows": (
+                evaluation_result["extra_rows"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_columns": (
+                evaluation_result["missing_columns"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_columns": (
+                evaluation_result["extra_columns"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "unit_normalized": (
+                evaluation_result["unit_normalized"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "unit_normalization": (
+                evaluation_result["unit_normalization"]
+                if evaluation_result is not None
+                else []
+            ),
             "before_rms_f1": (
                 evaluation_result["before_rms_f1"]
                 if evaluation_result is not None

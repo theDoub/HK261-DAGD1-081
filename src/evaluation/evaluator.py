@@ -49,40 +49,42 @@ def categorize_error(
     Returns:
         str: Error category string.
     """
-    if f1_score >= 0.8:
-        return "none"
-
     if pred_table is None or len(pred_table.rows) == 0 or len(pred_table.columns) == 0:
         return "missing_data"
 
-    if evaluation_result and (
-        not evaluation_result.get("transpose_candidate")
-        or evaluation_result.get("transpose_confirmed")
+    if f1_score >= 0.8:
+        return "none"
+
+    if evaluation_result is None or (
+        evaluation_result.get("transpose_candidate")
+        and not evaluation_result.get("transpose_confirmed")
     ):
-        if evaluation_result.get("transpose_confirmed") and f1_score < 0.8:
-            return "structural_error"
-        if evaluation_result.get("unmatched_prediction_headers"):
-            coverage = 1.0 - (
-                len(evaluation_result["unmatched_prediction_headers"])
-                / max(len(pred_table.columns), 1)
+        evaluation_result = build_evaluation_result(
+            pred_table,
+            gt_table,
+            allow_transpose=False,
+        )
+
+    if (
+        evaluation_result["missing_rows"] > 0
+        or evaluation_result["extra_rows"] > 0
+        or evaluation_result["prediction_measure_columns"]
+        != evaluation_result["gold_measure_columns"]
+        or (
+            evaluation_result.get("transpose_confirmed")
+            and (
+                evaluation_result["missing_columns"] > 0
+                or evaluation_result["extra_columns"] > 0
             )
-            if coverage < 0.5:
-                return "header_mismatch"
-        if (
-            evaluation_result["missing_cells"] > 0
-            or evaluation_result["extra_cells"] > 0
-        ):
-            return "structural_error"
-
-    pred_cols = set(c.strip().lower() for c in pred_table.columns)
-    gt_cols = set(c.strip().lower() for c in gt_table.columns)
-    col_overlap = len(pred_cols & gt_cols) / max(len(gt_cols), 1)
-
-    if col_overlap < 0.5:
-        return "header_mismatch"
-
-    if len(pred_table.rows) != len(gt_table.rows) or len(pred_table.columns) != len(gt_table.columns):
+        )
+    ):
         return "structural_error"
+
+    if (
+        evaluation_result["header_unmatched"] > 0
+        or evaluation_result["key_header_unmatched"]
+    ):
+        return "header_mismatch"
 
     return "numeric_error"
 
@@ -242,6 +244,51 @@ class PipelineEvaluator:
                 evaluation_result["extra_cells"]
                 if evaluation_result is not None
                 else 0
+            ),
+            "key_alias_mapped": (
+                evaluation_result["key_alias_mapped"]
+                if evaluation_result is not None
+                else False
+            ),
+            "header_mapped": (
+                evaluation_result["header_mapped"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "header_unmatched": (
+                evaluation_result["header_unmatched"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_rows": (
+                evaluation_result["missing_rows"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_rows": (
+                evaluation_result["extra_rows"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_columns": (
+                evaluation_result["missing_columns"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_columns": (
+                evaluation_result["extra_columns"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "unit_normalized": (
+                evaluation_result["unit_normalized"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "unit_normalization": (
+                evaluation_result["unit_normalization"]
+                if evaluation_result is not None
+                else []
             ),
             "before_rms_f1": (
                 evaluation_result.get("before_rms_f1", rms["f1"])

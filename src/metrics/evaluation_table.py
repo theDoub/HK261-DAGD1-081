@@ -4,10 +4,23 @@ from __future__ import annotations
 
 import copy
 import re
+from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from src.format.schema import TableSchema
 
+
+ROW_KEY_ALIASES = {
+    "entity",
+    "country",
+    "category",
+    "region",
+    "location",
+    "area",
+    "nation",
+    "state",
+    "territory",
+}
 
 DETACHED_UNIT_RE = re.compile(
     r"(?:\s+(?:percent|percentage|pct|usd|eur|dollars?|euros?|million|millions|"
@@ -169,6 +182,56 @@ def map_headers(
                 "normalized_gold": None,
             }
     return result
+
+
+def row_key_header_mapping(
+    prediction: TableSchema,
+    gold: TableSchema,
+) -> Dict[str, Any]:
+    """Map first-column headers only when both tables identify a row-key role."""
+    if not prediction.columns or not gold.columns:
+        return {
+            "gold_header": None,
+            "status": "unmatched",
+            "tier": None,
+            "role": "row_key",
+        }
+
+    predicted_header = prediction.columns[0]
+    gold_header = gold.columns[0]
+    pred_key = normalize_header_match_text(predicted_header)
+    gold_key = normalize_header_match_text(gold_header)
+    if pred_key == gold_key and pred_key:
+        status, tier = "mapped", "normalized"
+    elif pred_key in ROW_KEY_ALIASES and gold_key in ROW_KEY_ALIASES:
+        status, tier = "key_alias", "key_alias"
+    else:
+        status, tier = "unmatched", None
+
+    return {
+        "gold_header": str(gold_header) if status != "unmatched" else None,
+        "status": status,
+        "tier": tier,
+        "role": "row_key",
+        "normalized_prediction": pred_key,
+        "normalized_gold": gold_key if status != "unmatched" else None,
+    }
+
+
+def normalize_row_key_alias(prediction: TableSchema, gold: TableSchema) -> TableSchema:
+    """Return a copied prediction with a verified row-key alias aligned to Gold."""
+    mapping = row_key_header_mapping(prediction, gold)
+    if mapping["status"] != "key_alias":
+        return prediction
+
+    columns = list(prediction.columns)
+    columns[0] = gold.columns[0]
+    return TableSchema(
+        title=copy.deepcopy(prediction.title),
+        columns=columns,
+        rows=copy.deepcopy(prediction.rows),
+        metadata=copy.deepcopy(prediction.metadata),
+    )
 
 
 def _dimensions_compatible(pred: TableSchema, gold: TableSchema) -> bool:
@@ -344,10 +407,14 @@ def transpose_candidate(pred: TableSchema, gold: TableSchema) -> Tuple[bool, Opt
         rows=normalized_rows,
         metadata=copy.deepcopy(pred.metadata),
     )
-    column_mapping = map_headers(pred_headers, gold_row_keys)
-    row_mapping = map_headers(pred_row_keys, gold_headers)
-    header_mapping = dict(column_mapping)
-    header_mapping.update(row_mapping)
+    row_key_mapping = map_headers(pred_headers, gold_row_keys)
+    measure_header_mapping = map_headers(pred_row_keys, gold_headers)
+    for mapping in row_key_mapping.values():
+        mapping["role"] = "row_key"
+    for mapping in measure_header_mapping.values():
+        mapping["role"] = "measure"
+    header_mapping = dict(row_key_mapping)
+    header_mapping.update(measure_header_mapping)
     evidence = {
         "shape_compatible": True,
         "matched_cross_axis": matched_cross_axis,
@@ -356,6 +423,9 @@ def transpose_candidate(pred: TableSchema, gold: TableSchema) -> Tuple[bool, Opt
         "extra_prediction_columns": len([index for index in range(1, len(pred.columns)) if index not in used_pred_columns]),
         "extra_prediction_rows": len(extra_pred_rows),
         "header_mapping": header_mapping,
+        "row_key_mapping": row_key_mapping,
+        "measure_header_mapping": measure_header_mapping,
+        "prediction_measure_columns": len(pred.rows),
     }
     return True, evaluation, evidence
 
@@ -363,58 +433,155 @@ def transpose_candidate(pred: TableSchema, gold: TableSchema) -> Tuple[bool, Opt
 def build_evaluation_result(
     pred: TableSchema,
     gold: TableSchema,
+    *,
+    allow_transpose: bool = True,
 ) -> Dict[str, Any]:
     original_prediction = copy.deepcopy(pred)
     original_gold = copy.deepcopy(gold)
-    candidate, candidate_table, candidate_evidence = transpose_candidate(pred, gold)
+    if allow_transpose:
+        candidate, candidate_table, candidate_evidence = transpose_candidate(
+            pred,
+            gold,
+        )
+    else:
+        candidate, candidate_table = False, None
+        candidate_evidence = {
+            "shape_compatible": False,
+            "matched_cross_axis": 0,
+            "header_mapping": {},
+        }
 
-    direct_mapping = map_headers(pred.columns, gold.columns)
-    header_mapping = candidate_evidence["header_mapping"] if candidate else direct_mapping
+    if candidate and candidate_table is not None:
+        evaluation_prediction = copy.deepcopy(candidate_table)
+        header_mapping = candidate_evidence.get("header_mapping", {})
+        measure_mapping = candidate_evidence.get("measure_header_mapping", {})
+        key_mapping: Dict[str, Any] = {}
+        prediction_measure_columns = candidate_evidence.get(
+            "prediction_measure_columns",
+            len(pred.rows),
+        )
+    else:
+        evaluation_prediction = copy.deepcopy(normalize_row_key_alias(pred, gold))
+        key_mapping = row_key_header_mapping(pred, gold)
+        measure_mapping = map_headers(
+            evaluation_prediction.columns[1:],
+            gold.columns[1:],
+        )
+        for mapping in measure_mapping.values():
+            mapping["role"] = "measure"
+        header_mapping = dict(measure_mapping)
+        if pred.columns:
+            header_mapping[str(pred.columns[0])] = key_mapping
+        prediction_measure_columns = max(0, len(evaluation_prediction.columns) - 1)
+
+    gold_measure_headers = [str(header) for header in gold.columns[1:]]
+    mapped_gold_headers = {
+        mapping.get("gold_header")
+        for mapping in measure_mapping.values()
+        if mapping.get("status") == "mapped"
+    }
+    missing_measure_headers = [
+        header for header in gold_measure_headers
+        if header not in mapped_gold_headers
+    ]
+    unmatched_measure_headers = [
+        header for header, mapping in measure_mapping.items()
+        if mapping.get("status") != "mapped"
+    ]
+    key_alias_mapped = key_mapping.get("status") == "key_alias"
+    key_header_unmatched = (
+        not candidate
+        and bool(pred.columns)
+        and key_mapping.get("status") == "unmatched"
+    )
     unmatched = [
         header for header, mapping in header_mapping.items()
-        if mapping["status"] != "mapped"
+        if mapping.get("status") == "unmatched"
     ]
-    evaluation_prediction = copy.deepcopy(candidate_table) if candidate_table is not None else copy.deepcopy(pred)
-    evaluation_header_mapping = map_headers(evaluation_prediction.columns, gold.columns)
-    missing = [
-        str(header) for header in gold.columns
-        if not any(
-            mapping["gold_header"] == str(header)
-            and mapping["status"] == "mapped"
-            for mapping in evaluation_header_mapping.values()
-        )
-    ]
+    missing_gold_headers = list(missing_measure_headers)
+    if key_header_unmatched and gold.columns:
+        missing_gold_headers.insert(0, str(gold.columns[0]))
 
-    gold_triplets = len(gold.triplets)
-    eval_triplets = len(evaluation_prediction.triplets)
-    gold_key_index: Dict[str, int] = {}
-    for row_index, row in enumerate(gold.rows):
-        if row:
-            gold_key_index[normalize_header_text(row[0])] = row_index
+    if candidate:
+        missing_rows = max(
+            0,
+            len(gold.rows) - candidate_evidence.get("column_matches", 0),
+        )
+        extra_rows = candidate_evidence.get("extra_prediction_columns", 0)
+        mapped_prediction_keys = {
+            normalize_header_text(mapping["gold_header"])
+            for mapping in candidate_evidence.get("row_key_mapping", {}).values()
+            if mapping.get("status") == "mapped"
+        }
+    else:
+        prediction_keys = Counter(
+            normalize_header_text(row[0])
+            for row in evaluation_prediction.rows
+            if row
+        )
+        gold_keys = Counter(
+            normalize_header_text(row[0])
+            for row in gold.rows
+            if row
+        )
+        missing_rows = sum((gold_keys - prediction_keys).values())
+        extra_rows = sum((prediction_keys - gold_keys).values())
+        mapped_prediction_keys = set(prediction_keys) & set(gold_keys)
+
+    prediction_measure_headers = evaluation_prediction.columns[1:]
+    evaluation_measure_mapping = map_headers(
+        prediction_measure_headers,
+        gold.columns[1:],
+    )
     gold_header_indices = {
         normalize_header_match_text(header): index
         for index, header in enumerate(gold.columns)
     }
+    gold_row_indices: Dict[str, List[int]] = {}
+    for row_index, row in enumerate(gold.rows):
+        if row:
+            key = normalize_header_text(row[0])
+            gold_row_indices.setdefault(key, []).append(row_index)
+
     matched_cells = 0
-    for row in evaluation_prediction.rows:
-        if not row:
+    key_header_mapped = (
+        candidate
+        or key_mapping.get("status") in {"mapped", "key_alias"}
+    )
+    for pred_row in evaluation_prediction.rows:
+        if not pred_row:
             continue
-        gold_row_index = gold_key_index.get(normalize_header_text(row[0]))
-        if gold_row_index is None:
+        key = normalize_header_text(pred_row[0])
+        matching_gold_rows = gold_row_indices.get(key, [])
+        if not matching_gold_rows or key not in mapped_prediction_keys:
             continue
-        for column_index, header in enumerate(evaluation_prediction.columns):
+        gold_row_index = matching_gold_rows.pop(0)
+        if key_header_mapped:
+            matched_cells += 1
+        for column_index, header in enumerate(prediction_measure_headers, start=1):
+            mapping = evaluation_measure_mapping.get(str(header), {})
+            gold_header = mapping.get("gold_header")
             gold_column_index = gold_header_indices.get(
-                normalize_header_match_text(header)
-            )
+                normalize_header_match_text(gold_header)
+            ) if gold_header is not None and mapping.get("status") == "mapped" else None
             if (
                 gold_column_index is not None
-                and column_index < len(row)
-                and row[column_index] is not None
+                and column_index < len(pred_row)
+                and pred_row[column_index] is not None
                 and gold_column_index < len(gold.rows[gold_row_index])
             ):
                 matched_cells += 1
+
+    gold_triplets = len(gold.triplets)
+    eval_triplets = len(evaluation_prediction.triplets)
     missing_cells = max(0, gold_triplets - matched_cells)
     extra_cells = max(0, eval_triplets - matched_cells)
+    unit_normalization = original_prediction.metadata.get(
+        "unit_normalization",
+        [],
+    )
+    if not isinstance(unit_normalization, list):
+        unit_normalization = []
 
     return {
         "original_prediction": original_prediction,
@@ -422,11 +589,26 @@ def build_evaluation_result(
         "evaluation_prediction": evaluation_prediction,
         "header_mapping": header_mapping,
         "unmatched_prediction_headers": unmatched,
-        "missing_gold_headers": missing,
+        "missing_gold_headers": missing_gold_headers,
         "transpose_candidate": candidate,
         "transpose_confirmed": False,
         "matched_cells": matched_cells,
         "missing_cells": missing_cells,
         "extra_cells": extra_cells,
+        "missing_rows": missing_rows,
+        "extra_rows": extra_rows,
+        "missing_columns": len(missing_measure_headers),
+        "extra_columns": len(unmatched_measure_headers),
+        "prediction_measure_columns": prediction_measure_columns,
+        "gold_measure_columns": len(gold_measure_headers),
+        "key_alias_mapped": key_alias_mapped,
+        "key_header_unmatched": key_header_unmatched,
+        "header_mapped": sum(
+            mapping.get("status") == "mapped"
+            for mapping in measure_mapping.values()
+        ),
+        "header_unmatched": len(unmatched_measure_headers),
+        "unit_normalized": len(unit_normalization),
+        "unit_normalization": copy.deepcopy(unit_normalization),
         "candidate_evidence": candidate_evidence,
     }

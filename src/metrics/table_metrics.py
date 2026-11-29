@@ -13,7 +13,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from src.format.schema import TableSchema, TableTriplet
-from src.metrics.evaluation_table import transpose_candidate
+from src.metrics.evaluation_table import normalize_row_key_alias, transpose_candidate
 
 
 def normalized_levenshtein(s1: str, s2: str) -> float:
@@ -267,7 +267,10 @@ def compute_rms_f1(
         }
 
     if pred_schema is not None and gt_schema is not None:
-        direct_score = score_candidate(pred_schema, gt_schema)
+        direct_score = score_candidate(
+            normalize_row_key_alias(pred_schema, gt_schema),
+            gt_schema,
+        )
         if allow_transpose and _cross_axis_evidence(pred_schema, gt_schema):
             candidate_table = _normalize_confirmed_transpose(pred_schema, gt_schema)
             candidate_score = score_candidate(candidate_table, gt_schema)

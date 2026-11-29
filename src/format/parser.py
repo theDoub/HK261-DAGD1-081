@@ -9,9 +9,35 @@ from __future__ import annotations
 import csv
 import io
 import re
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.format.schema import TableSchema, TableTriplet
+
+_NUMERIC_RE = re.compile(
+    r"^(?P<bound><=|>=|<|>|≤|≥)?\s*"
+    r"(?P<sign>[+-]?)\s*(?P<currency>[$€£¥₫₹]?)\s*"
+    r"(?P<number>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)"
+    r"(?:[eE](?P<exponent>[+-]?\d+))?\s*"
+    r"(?P<unit>%|[A-Za-z]+|[$€£¥₫₹])?$"
+)
+_NUMERIC_SUFFIXES = {
+    "%",
+    "percent",
+    "percentage",
+    "pct",
+    "g",
+    "kg",
+    "m",
+    "b",
+    "k",
+    "mw",
+    "$",
+    "€",
+    "£",
+    "¥",
+    "₫",
+    "₹",
+}
 
 
 def normalize_header(header: str) -> str:
@@ -30,8 +56,58 @@ def normalize_header(header: str) -> str:
     return cleaned
 
 
+def normalize_numeric_value(
+    raw_value: Any,
+) -> Tuple[Optional[Any], Optional[Dict[str, Any]]]:
+    """Parse a numeric chart value and report stripped unit/bound metadata."""
+    if raw_value is None or isinstance(raw_value, (int, float)):
+        return raw_value, None
+
+    text = str(raw_value).strip()
+    if not text or text.casefold() in {"none", "null", "nan", "n/a", "-"}:
+        return None, None
+
+    match = _NUMERIC_RE.fullmatch(text)
+    if match is None:
+        return None, None
+
+    unit = match.group("unit")
+    if unit and unit.casefold() not in _NUMERIC_SUFFIXES:
+        return None, None
+
+    number_text = match.group("number").replace(",", "")
+    exponent = match.group("exponent")
+    if exponent:
+        number_text += "e" + exponent
+    numeric_text = match.group("sign") + number_text
+    numeric_value: Any
+    if "." in number_text or exponent:
+        numeric_value = float(numeric_text)
+    else:
+        numeric_value = int(numeric_text)
+
+    bound = match.group("bound")
+    currency = match.group("currency")
+    metadata = None
+    if unit or currency or bound:
+        bound_names = {
+            "<": "less_than",
+            "<=": "less_than_or_equal",
+            ">": "greater_than",
+            ">=": "greater_than_or_equal",
+            "≤": "less_than_or_equal",
+            "≥": "greater_than_or_equal",
+        }
+        metadata = {
+            "raw_value": text,
+            "unit": unit or currency or None,
+            "bound": bound_names.get(bound),
+        }
+    return numeric_value, metadata
+
+
 def normalize_value(val: Any) -> Any:
-    """Normalizes cell values by stripping currency symbols, commas, percent signs, and converting to numeric where possible.
+    """Normalizes numeric chart values and preserves unrecognized text values.
 
     Args:
         val: Raw cell value.
@@ -39,26 +115,35 @@ def normalize_value(val: Any) -> Any:
     Returns:
         Union[int, float, str, None]: Normalized cell value.
     """
-    if val is None or isinstance(val, (int, float)):
-        return val
-
-    s = str(val).strip()
-    if not s or s.lower() in ("none", "null", "nan", "n/a", "-"):
+    numeric_value, _ = normalize_numeric_value(val)
+    if numeric_value is not None:
+        return numeric_value
+    if val is None:
         return None
 
-    # Remove currency symbols ($ € £ ¥ ₫ ₹), commas, and percent signs
-    cleaned = re.sub(r"[\$,€,£,¥,₫,₹,%]", "", s).strip()
-    # Also remove commas used as thousands separators
-    cleaned_num = cleaned.replace(",", "")
+    text = str(val).strip()
+    if not text or text.casefold() in {"none", "null", "nan", "n/a", "-"}:
+        return None
+    return text
 
-    # Try parsing as integer or float
-    try:
-        if "." in cleaned_num or "e" in cleaned_num.lower():
-            return float(cleaned_num)
-        return int(cleaned_num)
-    except ValueError:
-        # If not a valid number, return original trimmed string
-        return s
+
+def _normalize_parsed_cell(
+    raw_value: Any,
+    row_index: int,
+    column: str,
+    unit_records: List[Dict[str, Any]],
+) -> Any:
+    numeric_value, unit_metadata = normalize_numeric_value(raw_value)
+    if numeric_value is not None:
+        if unit_metadata is not None:
+            unit_records.append({
+                **unit_metadata,
+                "row": row_index,
+                "column": column,
+                "numeric_value": numeric_value,
+            })
+        return numeric_value
+    return normalize_value(raw_value)
 
 
 def strip_markdown_codeblocks(text: str) -> str:
@@ -136,18 +221,30 @@ def parse_markdown_table(text: str) -> TableSchema:
 
     rows: List[List[Any]] = []
     triplets: List[TableTriplet] = []
+    unit_records: List[Dict[str, Any]] = []
 
     for r_idx, line in enumerate(data_lines):
         raw_cells = [c.strip() for c in line.strip("|").split("|")]
         row_vals: List[Any] = []
         for c_idx, col_name in enumerate(columns):
             raw_cell = raw_cells[c_idx] if c_idx < len(raw_cells) else ""
-            val = normalize_value(raw_cell)
+            val = _normalize_parsed_cell(
+                raw_cell,
+                r_idx,
+                col_name,
+                unit_records,
+            )
             row_vals.append(val)
             triplets.append(TableTriplet(row=r_idx, col=col_name, value=val))
         rows.append(row_vals)
 
-    return TableSchema(title=title, columns=columns, rows=rows, triplets=triplets)
+    return TableSchema(
+        title=title,
+        columns=columns,
+        rows=rows,
+        triplets=triplets,
+        metadata={"unit_normalization": unit_records} if unit_records else {},
+    )
 
 
 def parse_csv_table(text: str) -> TableSchema:
@@ -170,17 +267,28 @@ def parse_csv_table(text: str) -> TableSchema:
     columns = [normalize_header(c) for c in rows_raw[0]]
     rows: List[List[Any]] = []
     triplets: List[TableTriplet] = []
+    unit_records: List[Dict[str, Any]] = []
 
     for r_idx, raw_cells in enumerate(rows_raw[1:]):
         row_vals: List[Any] = []
         for c_idx, col_name in enumerate(columns):
             raw_val = raw_cells[c_idx] if c_idx < len(raw_cells) else ""
-            val = normalize_value(raw_val)
+            val = _normalize_parsed_cell(
+                raw_val,
+                r_idx,
+                col_name,
+                unit_records,
+            )
             row_vals.append(val)
             triplets.append(TableTriplet(row=r_idx, col=col_name, value=val))
         rows.append(row_vals)
 
-    return TableSchema(columns=columns, rows=rows, triplets=triplets)
+    return TableSchema(
+        columns=columns,
+        rows=rows,
+        triplets=triplets,
+        metadata={"unit_normalization": unit_records} if unit_records else {},
+    )
 
 
 def _parse_explicit_linearized(lines: List[str]) -> TableSchema:
@@ -196,6 +304,7 @@ def _parse_explicit_linearized(lines: List[str]) -> TableSchema:
     columns: List[str] = []
     rows: List[List[Any]] = []
     triplets: List[TableTriplet] = []
+    unit_records: List[Dict[str, Any]] = []
     seen_start = False
 
     for line in lines[:-1]:
@@ -251,7 +360,10 @@ def _parse_explicit_linearized(lines: List[str]) -> TableSchema:
                 )
 
             row_idx = len(rows)
-            values = [normalize_value(value) for value in parts]
+            values = [
+                _normalize_parsed_cell(value, row_idx, column, unit_records)
+                for column, value in zip(columns, parts)
+            ]
             rows.append(values)
             for col_name, value in zip(columns, values):
                 triplets.append(
@@ -277,6 +389,7 @@ def _parse_explicit_linearized(lines: List[str]) -> TableSchema:
         columns=columns,
         rows=rows,
         triplets=triplets,
+        metadata={"unit_normalization": unit_records} if unit_records else {},
     )
 
 
@@ -329,6 +442,7 @@ def parse_deplot_linearized(text: str) -> TableSchema:
     columns: List[str] = []
     rows: List[List[Any]] = []
     triplets: List[TableTriplet] = []
+    unit_records: List[Dict[str, Any]] = []
 
     for line in lines:
         if line == "<END>":
@@ -371,8 +485,8 @@ def parse_deplot_linearized(text: str) -> TableSchema:
         row_idx = len(rows)
 
         values = [
-            normalize_value(value)
-            for value in raw_values
+            _normalize_parsed_cell(value, row_idx, column, unit_records)
+            for column, value in zip(columns, raw_values)
         ]
 
         rows.append(values)
@@ -391,6 +505,7 @@ def parse_deplot_linearized(text: str) -> TableSchema:
         columns=columns,
         rows=rows,
         triplets=triplets,
+        metadata={"unit_normalization": unit_records} if unit_records else {},
     )
 
 

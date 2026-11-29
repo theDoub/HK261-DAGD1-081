@@ -2,6 +2,7 @@
 
 from src.format.parser import (
     normalize_header,
+    normalize_numeric_value,
     normalize_value,
     parse_csv_table,
     parse_deplot_linearized,
@@ -22,6 +23,7 @@ __all__ = [
     "TableSchema",
     "TableTriplet",
     "normalize_header",
+    "normalize_numeric_value",
     "normalize_value",
     "strip_markdown_codeblocks",
     "parse_markdown_table",
