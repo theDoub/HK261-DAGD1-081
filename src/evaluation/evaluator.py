@@ -35,6 +35,7 @@ def confirm_transpose(
     candidate_evidence = evaluation_result.get("candidate_evidence", {})
     return bool(
         evaluation_result.get("transpose_candidate")
+        and evaluation_result.get("transpose_mapping_complete", True)
         and candidate_evidence.get("matched_cross_axis", 0) >= 2
         and not candidate_evidence.get("identity_conflicts")
         and after_rms["f1"] >= before_rms["f1"]
@@ -74,10 +75,7 @@ def categorize_error(
     if f1_score >= 0.8:
         return "none"
 
-    if evaluation_result is None or (
-        evaluation_result.get("transpose_candidate")
-        and not evaluation_result.get("transpose_confirmed")
-    ):
+    if evaluation_result is None:
         evaluation_result = build_evaluation_result(
             pred_table,
             gt_table,
@@ -89,13 +87,6 @@ def categorize_error(
         or evaluation_result["extra_rows"] > 0
         or evaluation_result["prediction_measure_columns"]
         != evaluation_result["gold_measure_columns"]
-        or (
-            evaluation_result.get("transpose_confirmed")
-            and (
-                evaluation_result["missing_columns"] > 0
-                or evaluation_result["extra_columns"] > 0
-            )
-        )
     ):
         return "structural_error"
 
@@ -224,6 +215,41 @@ class PipelineEvaluator:
                 evaluation_result["header_mapping"]
                 if evaluation_result is not None
                 else {}
+            ),
+            "row_label_mapping": (
+                evaluation_result["row_label_mapping"]
+                if evaluation_result is not None
+                else []
+            ),
+            "mapping_reason": (
+                evaluation_result["mapping_reason"]
+                if evaluation_result is not None
+                else None
+            ),
+            "transpose_mapping_complete": (
+                evaluation_result["transpose_mapping_complete"]
+                if evaluation_result is not None
+                else False
+            ),
+            "evaluation_triplet_count": (
+                evaluation_result["evaluation_triplet_count"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "gold_triplet_count": (
+                evaluation_result["gold_triplet_count"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "numeric_value_similarity": (
+                evaluation_result["numeric_value_similarity"]
+                if evaluation_result is not None
+                else 0.0
+            ),
+            "matched_value_count": (
+                evaluation_result["matched_value_count"]
+                if evaluation_result is not None
+                else 0
             ),
             "unmatched_prediction_headers": (
                 evaluation_result["unmatched_prediction_headers"]

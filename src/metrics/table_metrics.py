@@ -13,7 +13,15 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from src.format.schema import TableSchema, TableTriplet
-from src.metrics.evaluation_table import normalize_row_key_alias, transpose_candidate
+from src.metrics.evaluation_table import (
+    _fuzzy_distance_is_eligible,
+    _row_label_matches,
+    map_headers,
+    normalize_header_match_text,
+    normalize_row_key_alias,
+    row_key_header_mapping,
+    transpose_candidate,
+)
 
 
 def normalized_levenshtein(s1: str, s2: str) -> float:
@@ -94,11 +102,14 @@ def compute_pair_similarity(
     g: TableTriplet,
     tau: float = 0.5,
     eps: float = 1e-6,
+    *,
+    header_similarity: Optional[float] = None,
+    row_label_similarity: float = 1.0,
 ) -> float:
     """Computes similarity between two table cell triplets (NV 3.2).
 
     Formula:
-        sim(p, t) = (1 - NL_tau(col_p, col_t)) * (1 - D(val_p, val_t)) in [0.0, 1.0].
+        sim(p, t) = header_similarity * row_label_similarity * (1 - D(value_p, value_t)).
 
     Args:
         p: Predicted TableTriplet.
@@ -109,9 +120,11 @@ def compute_pair_similarity(
     Returns:
         float: Pairwise similarity score in [0.0, 1.0].
     """
-    nl_tau = normalized_levenshtein_tau(str(p.col), str(g.col), tau=tau)
+    if header_similarity is None:
+        nl_tau = normalized_levenshtein_tau(str(p.col), str(g.col), tau=tau)
+        header_similarity = 1.0 - nl_tau
     d_val = relative_distance(p.value, g.value, eps=eps)
-    return float((1.0 - nl_tau) * (1.0 - d_val))
+    return float(header_similarity * row_label_similarity * (1.0 - d_val))
 
 
 def _extract_triplets(table: Union[TableSchema, Dict[str, Any], Any]) -> List[TableTriplet]:
@@ -138,19 +151,6 @@ def _normalized_label(value: Any) -> str:
     return str(value).strip().casefold()
 
 
-def _row_key(
-    table: TableSchema,
-    triplet: TableTriplet,
-    key_column_index: int,
-) -> Any:
-    """Return the logical row key for a cell triplet."""
-    if table.rows and 0 <= triplet.row < len(table.rows):
-        row = table.rows[triplet.row]
-        if key_column_index < len(row):
-            return row[key_column_index]
-    return None
-
-
 def _row_key_columns(
     pred: TableSchema,
     gold: TableSchema,
@@ -164,14 +164,6 @@ def _row_key_columns(
         if _normalized_label(pred_header) == gold_key:
             return pred_index, 0
     return 0, 0
-
-
-def _values_equal(left: Any, right: Any) -> bool:
-    if left is None or right is None:
-        return False
-    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-        return float(left) == float(right)
-    return _normalized_label(left) == _normalized_label(right)
 
 
 def _cross_axis_evidence(pred: TableSchema, gold: TableSchema) -> bool:
@@ -210,7 +202,7 @@ def compute_rms_f1(
     Mathematical Definition:
         1. Header matching: Normalized Levenshtein edit distance NL_tau(h_p, h_t).
         2. Value matching: Relative numerical distance D(v_p, v_t).
-        3. Pair similarity: sim(p, t) = (1 - NL_tau) * (1 - D) in [0.0, 1.0].
+        3. Pair similarity combines eligible header and row-label similarity with value similarity.
         4. Bipartite matching: Optimal assignment via Hungarian algorithm.
         5. Score aggregation: Precision P, Recall R, Harmonic Mean F1.
 
@@ -238,16 +230,122 @@ def compute_rms_f1(
 
         cost_matrix = np.ones((n_pred, m_gt), dtype=np.float64)
         sim_matrix = np.zeros((n_pred, m_gt), dtype=np.float64)
-        pred_key_index, gt_key_index = _row_key_columns(pred, gold)
+        pred_key_index, gold_key_index = _row_key_columns(pred, gold)
+        row_matches = _row_label_matches(
+            pred.rows,
+            gold.rows,
+            pred_key_index,
+            gold_key_index,
+        )
+        row_similarity: Dict[int, float] = {}
+        for pred_row_index, (gold_row_index, tier) in row_matches.items():
+            if tier == "fuzzy":
+                pred_key = normalize_header_match_text(
+                    pred.rows[pred_row_index][pred_key_index]
+                )
+                gold_key = normalize_header_match_text(
+                    gold.rows[gold_row_index][gold_key_index]
+                )
+                row_similarity[pred_row_index] = max(
+                    0.0,
+                    1.0 - normalized_levenshtein(pred_key, gold_key),
+                )
+            else:
+                row_similarity[pred_row_index] = 1.0
+
+        pred_measure_indices = [
+            index for index in range(len(pred.columns))
+            if index != pred_key_index
+        ]
+        gold_measure_indices = [
+            index for index in range(len(gold.columns))
+            if index != gold_key_index
+        ]
+        measure_mapping = map_headers(
+            [pred.columns[index] for index in pred_measure_indices],
+            [gold.columns[index] for index in gold_measure_indices],
+        )
+        pred_measure_matches: Dict[int, Tuple[int, float]] = {}
+        for pred_column_index in pred_measure_indices:
+            pred_header = pred.columns[pred_column_index]
+            mapping = measure_mapping.get(str(pred_header), {})
+            if mapping.get("status") != "mapped":
+                continue
+            gold_header = mapping.get("gold_header")
+            matching_gold_indices = [
+                index for index in gold_measure_indices
+                if str(gold.columns[index]) == gold_header
+            ]
+            if len(matching_gold_indices) != 1:
+                continue
+            header_similarity = (
+                1.0 - float(mapping["distance"])
+                if mapping.get("tier") in {"fuzzy", "temporal_qualifier"}
+                else 1.0
+            )
+            pred_measure_matches[pred_column_index] = (
+                matching_gold_indices[0],
+                header_similarity,
+            )
+
+        key_mapping = row_key_header_mapping(pred, gold)
+        pred_key_header = normalize_header_match_text(pred.columns[pred_key_index])
+        gold_key_header = normalize_header_match_text(gold.columns[gold_key_index])
+        if (
+            pred_key_header == gold_key_header
+            or key_mapping.get("status") in {"mapped", "key_alias"}
+        ):
+            key_header_similarity = 1.0
+        elif (
+            pred_key_header
+            and gold_key_header
+            and _fuzzy_distance_is_eligible(
+                pred_key_header,
+                gold_key_header,
+                normalized_levenshtein(pred_key_header, gold_key_header),
+            )
+        ):
+            key_header_similarity = 1.0 - normalized_levenshtein(
+                pred_key_header,
+                gold_key_header,
+            )
+        else:
+            key_header_similarity = 0.0
 
         for i, p in enumerate(preds):
+            pred_row_match = row_matches.get(p.row)
+            if pred_row_match is None:
+                continue
+            gold_row_index, _ = pred_row_match
+            row_label_factor = row_similarity[p.row]
+            try:
+                pred_column_index = pred.columns.index(p.col)
+            except ValueError:
+                continue
             for j, g in enumerate(gts):
-                sim = compute_pair_similarity(p, g, tau=tau, eps=eps)
-                if len(pred.columns) > 1 and len(gold.columns) > 1:
-                    p_key = _row_key(pred, p, pred_key_index)
-                    g_key = _row_key(gold, g, gt_key_index)
-                    if p_key is not None and g_key is not None and not _values_equal(p_key, g_key):
-                        sim = 0.0
+                if g.row != gold_row_index:
+                    continue
+                try:
+                    gold_column_index = gold.columns.index(g.col)
+                except ValueError:
+                    continue
+                if (
+                    pred_column_index == pred_key_index
+                    and gold_column_index == gold_key_index
+                ):
+                    sim = row_label_factor * key_header_similarity
+                else:
+                    mapped_column = pred_measure_matches.get(pred_column_index)
+                    if mapped_column is None or mapped_column[0] != gold_column_index:
+                        continue
+                    sim = compute_pair_similarity(
+                        p,
+                        g,
+                        tau=tau,
+                        eps=eps,
+                        header_similarity=mapped_column[1],
+                        row_label_similarity=row_label_factor,
+                    )
                 sim_matrix[i, j] = sim
                 cost_matrix[i, j] = 1.0 - sim
 

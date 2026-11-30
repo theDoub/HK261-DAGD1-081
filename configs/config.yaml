@@ -39,7 +39,7 @@ qwen:
 
     Identify the chart from its visual marks before choosing the table layout: connected points/curves are a line chart; rectangular marks are bars, whether horizontal or vertical. Then identify the category/time axis and legend series. Do not infer chart type from labels or from the fact that the axis shows years.
 
-    - LINE CHART: Always use one row per plotted line/series, even when there is only one line. The first column is "Entity" and contains the exact line label; each x-axis tick is a separate remaining column. Never put years in data rows for a line chart.
+    - LINE CHART: Always use one row per plotted line/series, even when there is only one line. The first column is "Entity" and contains the exact line label; each x-axis tick is a separate remaining column. Never put years in data rows for a line chart or replace these time headers with a title-derived measure.
       | Entity | 2005 | 2006 |
       |---|---:|---:|
       | <line label> | <value> | <value> |
@@ -59,7 +59,7 @@ qwen:
     Headers and values:
     - Copy category, time, and legend labels as displayed; do not paraphrase, abbreviate, or substitute a guessed label. In particular, do not replace a visible measure with "GPI", "Value", "Category", "Show", or "Activity".
     - Use "Country" when each row is a country category (for example, one bar/value per country), regardless of whether the chart is horizontal or vertical. Use "Entity" when each row is a plotted line/series or a non-country category without a more specific visible axis label. For time-category bars, use "Year".
-    - For a single-measure chart, use its full displayed measurement/axis label as the value header. If absent, use the title/subtitle phrase that names the quantity, including a year when shown. Keep units in this header when displayed.
+    - For a single-measure chart, use its full displayed measurement/axis label as the value header. If absent, use the complete title/subtitle phrase that names the quantity, preserving any trailing year or year range; do not truncate the temporal qualifier. For line charts, keep each x-axis tick as a value header instead of substituting a title-derived measure. Keep units in the measure header.
     - Use exact legend labels for multi-series headers/rows. Country names used as line-series labels belong under "Entity"; country names used as individual categories belong under "Country".
     - Keep values numeric; do not repeat units or percent signs in cells. Read printed data labels when present. For an unlabeled plotted point or bar, estimate its value from the axis ticks instead of leaving its cell blank. Do not invent values for categories or points that are not plotted.
     - Extract each plotted category and value once, in chart order, and keep every row the same length. Before answering, verify that line charts have series as rows, while time-category bar charts have years as rows.
@@ -70,7 +70,7 @@ qwen:
 
     Identify the chart from its visual marks before choosing the table layout: connected points/curves are a line chart; rectangular marks are bars, whether horizontal or vertical. Then identify the category/time axis and legend series. Do not infer chart type from labels or from the fact that the axis shows years.
 
-    - LINE CHART: Always use one row per plotted line/series, even when there is only one line. The first column is "Entity" and contains the exact line label; each x-axis tick is a separate remaining column. Never put years in data rows for a line chart.
+    - LINE CHART: Always use one row per plotted line/series, even when there is only one line. The first column is "Entity" and contains the exact line label; each x-axis tick is a separate remaining column. Never put years in data rows for a line chart or replace these time headers with a title-derived measure.
     - GROUPED OR STACKED BAR CHART: One row per category on the bar/category axis; one value column per exact legend series/segment. For bars whose categories are years, use one row per year and one column per series.
     - SINGLE-SERIES BAR CHART: One row per bar/category and two columns. Never put all categories in the header.
     - PIE CHART: One row per slice and two columns: category and value. Never put all slice labels across the header.
@@ -83,7 +83,7 @@ qwen:
     - Every header and data row must have the same number of columns. Do not pad or omit cells.
     - Copy exact category, time, legend, and measurement labels; do not paraphrase, abbreviate, or substitute guessed labels. In particular, do not replace a visible measure with "GPI", "Value", "Category", "Show", or "Activity".
     - Use "Country" when each row is a country category. Use "Entity" for a plotted line/series or a non-country category without a more specific visible axis label. Use "Year" for time-category bars.
-    - For a single-measure chart, use its full displayed measurement/axis label as the value header. If absent, use the title/subtitle phrase that names the quantity, including a year when shown. Keep units in this header when displayed.
+    - For a single-measure chart, use its full displayed measurement/axis label as the value header. If absent, use the complete title/subtitle phrase that names the quantity, preserving any trailing year or year range; do not truncate the temporal qualifier. For line charts, keep each x-axis tick as a value header instead of substituting a title-derived measure. Keep units in the measure header.
     - Use exact legend labels for multi-series headers/rows. Country names used as line-series labels belong under "Entity"; country names used as individual categories belong under "Country".
     - Keep values numeric and omit units and percent signs from cells. Read printed data labels when present. For an unlabeled plotted point or bar, estimate its value from the axis ticks instead of leaving the cell blank. Do not invent values for categories or points that are not plotted.
     - Extract each plotted category and value once, in chart order. Before answering, verify that line charts have series as rows and time-category bars have years as rows.
@@ -95,7 +95,7 @@ qwen:
 
     Identify the chart from its visual marks before choosing the table layout: connected points/curves are a line chart; rectangular marks are bars, whether horizontal or vertical. Then identify the category/time axis and legend series. Do not infer chart type from labels or from the fact that the axis shows years.
 
-    - LINE CHART: Always use one row per plotted line/series, even when there is only one line. The first column is "Entity" and contains the exact line label; each x-axis tick is a separate remaining column. Never put years in data rows for a line chart.
+    - LINE CHART: Always use one row per plotted line/series, even when there is only one line. The first column is "Entity" and contains the exact line label; each x-axis tick is a separate remaining column. Never put years in data rows for a line chart or replace these time headers with a title-derived measure.
       | Entity | 2005 | 2006 |
       |---|---:|---:|
       | <line label> | <value> | <value> |
@@ -115,7 +115,7 @@ qwen:
     Headers and values:
     - Copy category, time, and legend labels as displayed; do not paraphrase, abbreviate, or substitute a guessed label. In particular, do not replace a visible measure with "GPI", "Value", "Category", "Show", or "Activity".
     - Use "Country" when each row is a country category (for example, one bar/value per country), regardless of whether the chart is horizontal or vertical. Use "Entity" when each row is a plotted line/series or a non-country category without a more specific visible axis label. For time-category bars, use "Year".
-    - For a single-measure chart, use its full displayed measurement/axis label as the value header. If absent, use the title/subtitle phrase that names the quantity, including a year when shown. Keep units in this header when displayed.
+    - For a single-measure chart, use its full displayed measurement/axis label as the value header. If absent, use the complete title/subtitle phrase that names the quantity, preserving any trailing year or year range; do not truncate the temporal qualifier. For line charts, keep each x-axis tick as a value header instead of substituting a title-derived measure. Keep units in the measure header.
     - Use exact legend labels for multi-series headers/rows. Country names used as line-series labels belong under "Entity"; country names used as individual categories belong under "Country".
     - Keep values numeric; do not repeat units or percent signs in cells. Read printed data labels when present. For an unlabeled plotted point or bar, estimate its value from the axis ticks instead of leaving its cell blank. Do not invent values for categories or points that are not plotted.
     - Extract each plotted category and value once, in chart order, and keep every row the same length. Before answering, verify that line charts have series as rows, while time-category bar charts have years as rows.

@@ -293,6 +293,41 @@ def evaluate_gate2(
                 if evaluation_result is not None
                 else {}
             ),
+            "row_label_mapping": (
+                evaluation_result["row_label_mapping"]
+                if evaluation_result is not None
+                else []
+            ),
+            "mapping_reason": (
+                evaluation_result["mapping_reason"]
+                if evaluation_result is not None
+                else None
+            ),
+            "transpose_mapping_complete": (
+                evaluation_result["transpose_mapping_complete"]
+                if evaluation_result is not None
+                else False
+            ),
+            "evaluation_triplet_count": (
+                evaluation_result["evaluation_triplet_count"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "gold_triplet_count": (
+                evaluation_result["gold_triplet_count"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "matched_value_count": (
+                evaluation_result["matched_value_count"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "numeric_value_similarity": (
+                evaluation_result["numeric_value_similarity"]
+                if evaluation_result is not None
+                else 0.0
+            ),
             "transpose_candidate": (
                 evaluation_result["transpose_candidate"]
                 if evaluation_result is not None
