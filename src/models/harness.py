@@ -24,6 +24,26 @@ from src.format.schema import TableSchema
 
 logger = logging.getLogger(__name__)
 
+CHART_LAYOUT_GUIDANCE = (
+    "Choose the table layout from the visible chart marks and axes:\n"
+    "- LINE CHART: one row per plotted line/series; use its exact label in the first "
+    "column and each x-axis tick as a value-column header. Years are headers, not rows.\n"
+    "- SINGLE-SERIES BAR CHART: one row per bar/category and one value column headed "
+    "by the full visible measure label, or the title/subtitle phrase naming it.\n"
+    "- GROUPED OR STACKED BAR CHART: one row per category and one value column per "
+    "exact legend series/segment; for year categories, years are rows.\n"
+    "- PIE CHART: one row per slice/category with the full visible measure label; "
+    "do not invent a measure label when none is shown.\n"
+    "Preserve exact visible titles, measure text, entity names, categories, legend "
+    "labels, and axis ticks. Do not abbreviate a full measure to an acronym or promote "
+    "a title or axis tick to an unrelated legend label. Use Country for country "
+    "categories, Entity for line/series labels or other categories, and Year only "
+    "when years are data rows. Even for a single-entity chart, keep chart categories "
+    "as rows unless the visual series requires another layout. Keep units in measure "
+    "headers, not repeated numeric cells. Include each plotted value once, never "
+    "invent unplotted values, and ensure every row has equal width."
+)
+
 
 @dataclass
 class ExtractionResult:
@@ -423,11 +443,13 @@ class VLMTableHarness:
                 "<NEW_ROW> <header_1> | <header_2>\n"
                 "<NEW_ROW> <value_1> | <value_2>\n"
                 "<END>\n"
+                f"{CHART_LAYOUT_GUIDANCE}\n"
                 "Use numeric values only. Never add prose or Markdown separators."
             )
         return (
             "Extract all numerical values and categories from this chart into a clean GitHub-Flavored "
-            "Markdown table. Output only the markdown table without conversational explanation."
+            "Markdown table. Output only the markdown table without conversational explanation.\n\n"
+            f"{CHART_LAYOUT_GUIDANCE}"
         )
 
     def extract_table(
