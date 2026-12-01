@@ -231,28 +231,6 @@ def compute_rms_f1(
         cost_matrix = np.ones((n_pred, m_gt), dtype=np.float64)
         sim_matrix = np.zeros((n_pred, m_gt), dtype=np.float64)
         pred_key_index, gold_key_index = _row_key_columns(pred, gold)
-        row_matches = _row_label_matches(
-            pred.rows,
-            gold.rows,
-            pred_key_index,
-            gold_key_index,
-        )
-        row_similarity: Dict[int, float] = {}
-        for pred_row_index, (gold_row_index, tier) in row_matches.items():
-            if tier == "fuzzy":
-                pred_key = normalize_header_match_text(
-                    pred.rows[pred_row_index][pred_key_index]
-                )
-                gold_key = normalize_header_match_text(
-                    gold.rows[gold_row_index][gold_key_index]
-                )
-                row_similarity[pred_row_index] = max(
-                    0.0,
-                    1.0 - normalized_levenshtein(pred_key, gold_key),
-                )
-            else:
-                row_similarity[pred_row_index] = 1.0
-
         pred_measure_indices = [
             index for index in range(len(pred.columns))
             if index != pred_key_index
@@ -287,6 +265,33 @@ def compute_rms_f1(
                 matching_gold_indices[0],
                 header_similarity,
             )
+
+        row_matches = _row_label_matches(
+            pred.rows,
+            gold.rows,
+            pred_key_index,
+            gold_key_index,
+            measure_matches=[
+                (pred_index, gold_index, header_similarity)
+                for pred_index, (gold_index, header_similarity)
+                in pred_measure_matches.items()
+            ],
+        )
+        row_similarity: Dict[int, float] = {}
+        for pred_row_index, (gold_row_index, tier) in row_matches.items():
+            if tier == "fuzzy":
+                pred_key = normalize_header_match_text(
+                    pred.rows[pred_row_index][pred_key_index]
+                )
+                gold_key = normalize_header_match_text(
+                    gold.rows[gold_row_index][gold_key_index]
+                )
+                row_similarity[pred_row_index] = max(
+                    0.0,
+                    1.0 - normalized_levenshtein(pred_key, gold_key),
+                )
+            else:
+                row_similarity[pred_row_index] = 1.0
 
         key_mapping = row_key_header_mapping(pred, gold)
         pred_key_header = normalize_header_match_text(pred.columns[pred_key_index])
@@ -333,7 +338,11 @@ def compute_rms_f1(
                     pred_column_index == pred_key_index
                     and gold_column_index == gold_key_index
                 ):
-                    sim = row_label_factor * key_header_similarity
+                    sim = (
+                        0.0
+                        if pred_row_match[1] == "value_fallback"
+                        else row_label_factor * key_header_similarity
+                    )
                 else:
                     mapped_column = pred_measure_matches.get(pred_column_index)
                     if mapped_column is None or mapped_column[0] != gold_column_index:

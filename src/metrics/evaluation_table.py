@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import copy
 import re
-from collections import Counter
+from decimal import Decimal, InvalidOperation
+from math import ceil
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from scipy.optimize import linear_sum_assignment
 
 from src.format.schema import TableSchema
 
@@ -33,6 +36,9 @@ TEMPORAL_SUFFIX_RE = re.compile(
     r"(?:,\s*|\s+)(?P<qualifier>(?:19|20)\d{2}(?:\s*(?:-|–|—|to)\s*(?:19|20)\d{2})?)\s*$",
     re.IGNORECASE,
 )
+NUMERIC_ROW_KEY_RE = re.compile(
+    r"^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
+)
 PAREN_UNIT_RE = re.compile(
     r"^(?:in\s+)?(?:%|percent|percentage|pct|usd|eur|dollars?|euros?|million|millions|"
     r"billion|billions|thousand|thousands|tonnes?|tons?|kg)(?:\s+"
@@ -40,6 +46,10 @@ PAREN_UNIT_RE = re.compile(
     r"billion|billions|thousand|thousands|tonnes?|tons?|kg))*$",
     re.IGNORECASE,
 )
+VALUE_FALLBACK_MIN_SIMILARITY = 0.95
+VALUE_FALLBACK_MIN_MARGIN = 0.15
+SINGLE_VALUE_FALLBACK_MIN_SIMILARITY = 0.995
+SINGLE_VALUE_FALLBACK_MIN_MARGIN = 0.20
 
 
 def normalize_header_text(header: Any) -> str:
@@ -63,6 +73,85 @@ def normalize_header_text(header: Any) -> str:
 def normalize_header_match_text(header: Any) -> str:
     text = normalize_header_text(header)
     return DETACHED_UNIT_RE.sub("", text).strip()
+
+
+def _numeric_row_key(value: Any) -> Optional[str]:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if not NUMERIC_ROW_KEY_RE.fullmatch(text):
+        return None
+    try:
+        number = Decimal(text.replace(",", ""))
+    except InvalidOperation:
+        return None
+    if not number.is_finite():
+        return None
+    sign, digits, exponent = number.as_tuple()
+    digits = list(digits)
+    if not any(digits):
+        return "numeric:0"
+    while len(digits) > 1 and digits[-1] == 0:
+        digits.pop()
+        exponent += 1
+    sign_prefix = "-" if sign else ""
+    return f"numeric:{sign_prefix}{''.join(str(digit) for digit in digits)}e{exponent}"
+
+
+def _normalize_row_key(value: Any) -> str:
+    numeric_key = _numeric_row_key(value)
+    if numeric_key is not None:
+        return numeric_key
+    return normalize_header_match_text(value)
+
+
+def _row_vector_evidence(
+    prediction_row: List[Any],
+    gold_row: List[Any],
+    measure_matches: List[Tuple[int, int, float]],
+) -> Tuple[float, int, bool]:
+    similarity_sum = 0.0
+    comparable_values = 0
+    informative = False
+    for prediction_column, gold_column, header_similarity in measure_matches:
+        if (
+            prediction_column >= len(prediction_row)
+            or gold_column >= len(gold_row)
+        ):
+            continue
+        prediction_value = prediction_row[prediction_column]
+        gold_value = gold_row[gold_column]
+        if prediction_value is None or gold_value is None:
+            continue
+        prediction_is_numeric = isinstance(prediction_value, (int, float))
+        gold_is_numeric = isinstance(gold_value, (int, float))
+        if prediction_is_numeric != gold_is_numeric:
+            continue
+        if prediction_is_numeric:
+            denominator = max(abs(float(gold_value)), 1e-6)
+            distance = min(
+                1.0,
+                abs(float(prediction_value) - float(gold_value)) / denominator,
+            )
+            informative = informative or prediction_value != 0 or gold_value != 0
+        else:
+            distance = (
+                0.0
+                if str(prediction_value).strip().casefold()
+                == str(gold_value).strip().casefold()
+                else 1.0
+            )
+            informative = informative or bool(
+                str(prediction_value).strip() or str(gold_value).strip()
+            )
+        similarity_sum += header_similarity * (1.0 - distance)
+        comparable_values += 1
+    vector_similarity = (
+        similarity_sum / len(measure_matches)
+        if measure_matches
+        else 0.0
+    )
+    return vector_similarity, comparable_values, informative
 
 
 def explicit_acronyms(header: Any) -> set[str]:
@@ -441,8 +530,9 @@ def _row_label_matches(
     gold_rows: List[List[Any]],
     prediction_key_column: int = 0,
     gold_key_column: int = 0,
+    measure_matches: Optional[List[Tuple[int, int, float]]] = None,
 ) -> Dict[int, Tuple[int, str]]:
-    """Match row labels one-to-one, allowing only guarded typo-level fuzzy links."""
+    """Match rows by labels, optionally resolving repeated labels with cell values."""
     prediction_labels = [
         row[prediction_key_column]
         if prediction_key_column < len(row)
@@ -453,8 +543,185 @@ def _row_label_matches(
         row[gold_key_column] if gold_key_column < len(row) else None
         for row in gold_rows
     ]
-    pred_keys = [normalize_header_match_text(value) if value is not None else "" for value in prediction_labels]
-    gold_keys = [normalize_header_match_text(value) if value is not None else "" for value in gold_labels]
+    pred_keys = [_normalize_row_key(value) if value is not None else "" for value in prediction_labels]
+    gold_keys = [_normalize_row_key(value) if value is not None else "" for value in gold_labels]
+    pred_numeric = [_numeric_row_key(value) is not None for value in prediction_labels]
+    gold_numeric = [_numeric_row_key(value) is not None for value in gold_labels]
+
+    if measure_matches is not None:
+        candidates: Dict[int, List[Tuple[int, str, float]]] = {}
+        exact_gold_indices: set[int] = set()
+        for pred_index, pred_key in enumerate(pred_keys):
+            if not pred_key:
+                continue
+            exact = [
+                gold_index
+                for gold_index, gold_key in enumerate(gold_keys)
+                if gold_key == pred_key
+            ]
+            if exact:
+                candidates[pred_index] = [
+                    (gold_index, "normalized", 0.0)
+                    for gold_index in exact
+                ]
+                exact_gold_indices.update(exact)
+
+        fuzzy_candidates: Dict[int, Tuple[int, float]] = {}
+        ambiguous_fuzzy_predictions: set[int] = set()
+        ambiguous_fuzzy_gold_indices: set[int] = set()
+        for pred_index, pred_key in enumerate(pred_keys):
+            if pred_index in candidates or not pred_key:
+                continue
+            distances = []
+            for gold_index, gold_key in enumerate(gold_keys):
+                if (
+                    gold_index in exact_gold_indices
+                    or not gold_key
+                    or pred_numeric[pred_index]
+                    or gold_numeric[gold_index]
+                ):
+                    continue
+                distance = _levenshtein(pred_key, gold_key)
+                if _fuzzy_distance_is_eligible(pred_key, gold_key, distance):
+                    distances.append((gold_index, distance))
+            if not distances:
+                continue
+            best = _unique_best(distances)
+            if best is None:
+                ambiguous_fuzzy_predictions.add(pred_index)
+                ambiguous_fuzzy_gold_indices.update(
+                    gold_index for gold_index, _ in distances
+                )
+            else:
+                fuzzy_candidates[pred_index] = best
+        for pred_index, (gold_index, distance) in fuzzy_candidates.items():
+            candidates[pred_index] = [(gold_index, "fuzzy", distance)]
+
+        fallback_scores: Dict[Tuple[int, int], float] = {}
+        if measure_matches:
+            label_owned_gold = {
+                gold_index
+                for row_candidates in candidates.values()
+                for gold_index, _, _ in row_candidates
+            }
+            fallback_gold = label_owned_gold | ambiguous_fuzzy_gold_indices
+            minimum_comparable_values = (
+                1
+                if len(measure_matches) == 1
+                else max(2, ceil(0.75 * len(measure_matches)))
+            )
+            minimum_similarity = (
+                SINGLE_VALUE_FALLBACK_MIN_SIMILARITY
+                if len(measure_matches) == 1
+                else VALUE_FALLBACK_MIN_SIMILARITY
+            )
+            minimum_margin = (
+                SINGLE_VALUE_FALLBACK_MIN_MARGIN
+                if len(measure_matches) == 1
+                else VALUE_FALLBACK_MIN_MARGIN
+            )
+            for pred_index, prediction_row in enumerate(prediction_rows):
+                if (
+                    pred_index in candidates
+                    or pred_index in ambiguous_fuzzy_predictions
+                    or pred_numeric[pred_index]
+                ):
+                    continue
+                ranked_vectors = []
+                for gold_index, gold_row in enumerate(gold_rows):
+                    if not gold_keys[gold_index]:
+                        continue
+                    similarity, comparable_values, informative = _row_vector_evidence(
+                        prediction_row,
+                        gold_row,
+                        measure_matches,
+                    )
+                    if (
+                        comparable_values >= minimum_comparable_values
+                        and informative
+                    ):
+                        ranked_vectors.append((gold_index, similarity))
+                ranked_vectors.sort(key=lambda item: (-item[1], item[0]))
+                if not ranked_vectors:
+                    continue
+                best_gold, best_similarity = ranked_vectors[0]
+                next_similarity = (
+                    ranked_vectors[1][1]
+                    if len(ranked_vectors) > 1
+                    else 0.0
+                )
+                if (
+                    best_gold not in fallback_gold
+                    and best_similarity >= minimum_similarity
+                    and best_similarity - next_similarity >= minimum_margin
+                ):
+                    candidates[pred_index] = [
+                        (best_gold, "value_fallback", 0.0)
+                    ]
+                    fallback_scores[(pred_index, best_gold)] = best_similarity
+
+        if not candidates or not gold_rows:
+            return {}
+
+        invalid_cost = 1e9
+        costs = [
+            [invalid_cost for _ in gold_rows]
+            for _ in prediction_rows
+        ]
+        for pred_index, row_candidates in candidates.items():
+            for gold_index, tier, label_distance in row_candidates:
+                if tier == "value_fallback":
+                    value_score = fallback_scores[(pred_index, gold_index)]
+                else:
+                    label_similarity = 1.0 - label_distance if tier == "fuzzy" else 1.0
+                    value_score = 0.0
+                    for pred_column, gold_column, header_similarity in measure_matches:
+                        pred_value = (
+                            prediction_rows[pred_index][pred_column]
+                            if pred_column < len(prediction_rows[pred_index])
+                            else None
+                        )
+                        gold_value = (
+                            gold_rows[gold_index][gold_column]
+                            if gold_column < len(gold_rows[gold_index])
+                            else None
+                        )
+                        if (
+                            isinstance(pred_value, (int, float))
+                            and isinstance(gold_value, (int, float))
+                        ):
+                            denominator = max(abs(float(gold_value)), 1e-6)
+                            distance = min(
+                                1.0,
+                                abs(float(pred_value) - float(gold_value)) / denominator,
+                            )
+                        else:
+                            distance = (
+                                0.0
+                                if str(pred_value).strip().casefold()
+                                == str(gold_value).strip().casefold()
+                                else 1.0
+                            )
+                        value_score += (
+                            header_similarity * label_similarity * (1.0 - distance)
+                        )
+                costs[pred_index][gold_index] = -value_score
+
+        pred_indices, gold_indices = linear_sum_assignment(costs)
+        matches: Dict[int, Tuple[int, str]] = {}
+        for pred_index, gold_index in zip(pred_indices, gold_indices):
+            candidate = next(
+                (
+                    (tier, distance)
+                    for candidate_gold, tier, distance in candidates.get(pred_index, [])
+                    if candidate_gold == gold_index
+                ),
+                None,
+            )
+            if candidate is not None:
+                matches[pred_index] = (gold_index, candidate[0])
+        return matches
+
     matches: Dict[int, Tuple[int, str]] = {}
     used_gold: set[int] = set()
 
@@ -471,7 +738,12 @@ def _row_label_matches(
             continue
         distances = []
         for gold_index, gold_key in enumerate(gold_keys):
-            if gold_index in used_gold or not gold_key:
+            if (
+                gold_index in used_gold
+                or not gold_key
+                or pred_numeric[pred_index]
+                or gold_numeric[gold_index]
+            ):
                 continue
             distance = _levenshtein(pred_key, gold_key)
             if _fuzzy_distance_is_eligible(pred_key, gold_key, distance):
@@ -892,26 +1164,6 @@ def build_evaluation_result(
     if key_header_unmatched and gold.columns:
         missing_gold_headers.insert(0, str(gold.columns[0]))
 
-    if candidate:
-        missing_rows = max(
-            0,
-            len(gold.rows) - candidate_evidence.get("column_matches", 0),
-        )
-        extra_rows = candidate_evidence.get("extra_prediction_columns", 0)
-    else:
-        prediction_keys = Counter(
-            normalize_header_text(row[0])
-            for row in evaluation_prediction.rows
-            if row
-        )
-        gold_keys = Counter(
-            normalize_header_text(row[0])
-            for row in gold.rows
-            if row
-        )
-        missing_rows = sum((gold_keys - prediction_keys).values())
-        extra_rows = sum((prediction_keys - gold_keys).values())
-
     prediction_measure_headers = evaluation_prediction.columns[1:]
     evaluation_measure_mapping = map_headers(
         prediction_measure_headers,
@@ -921,7 +1173,58 @@ def build_evaluation_result(
         normalize_header_match_text(header): index
         for index, header in enumerate(gold.columns)
     }
-    row_matches = _row_label_matches(evaluation_prediction.rows, gold.rows)
+    evaluation_measure_matches: List[Tuple[int, int, float]] = []
+    for prediction_column_index, header in enumerate(
+        prediction_measure_headers,
+        start=1,
+    ):
+        mapping = evaluation_measure_mapping.get(str(header), {})
+        if mapping.get("status") != "mapped":
+            continue
+        matching_gold_indices = [
+            index
+            for index, gold_header in enumerate(gold.columns[1:], start=1)
+            if str(gold_header) == mapping.get("gold_header")
+        ]
+        if len(matching_gold_indices) != 1:
+            continue
+        header_similarity = (
+            1.0 - float(mapping["distance"])
+            if mapping.get("tier") in {"fuzzy", "temporal_qualifier"}
+            else 1.0
+        )
+        evaluation_measure_matches.append(
+            (prediction_column_index, matching_gold_indices[0], header_similarity)
+        )
+    row_matches = _row_label_matches(
+        evaluation_prediction.rows,
+        gold.rows,
+        measure_matches=evaluation_measure_matches,
+    )
+    if candidate:
+        missing_rows = max(
+            0,
+            len(gold.rows) - candidate_evidence.get("column_matches", 0),
+        )
+        extra_rows = candidate_evidence.get("extra_prediction_columns", 0)
+    else:
+        prediction_row_indices = {
+            index
+            for index, row in enumerate(evaluation_prediction.rows)
+            if row
+        }
+        matched_gold_indices = {
+            gold_index
+            for gold_index, tier in row_matches.values()
+            if tier != "value_fallback"
+        }
+        matched_prediction_indices = {
+            pred_index
+            for pred_index, (_, tier) in row_matches.items()
+            if tier != "value_fallback"
+        }
+        extra_rows = len(prediction_row_indices - matched_prediction_indices)
+        missing_rows = len(gold.rows) - len(matched_gold_indices)
 
     matched_cells = 0
     numeric_value_similarities: List[float] = []
@@ -947,19 +1250,37 @@ def build_evaluation_result(
             row_label_mapping.append(row_match_detail)
             continue
         gold_row_index, tier = row_match
-        pred_key = normalize_header_match_text(pred_row[0])
-        gold_key = normalize_header_match_text(gold.rows[gold_row_index][0])
-        row_distance = _levenshtein(pred_key, gold_key) if tier == "fuzzy" else 0.0
+        pred_key = _normalize_row_key(pred_row[0])
+        gold_key = _normalize_row_key(gold.rows[gold_row_index][0])
+        if tier == "fuzzy":
+            row_distance = _levenshtein(pred_key, gold_key)
+        elif tier == "value_fallback":
+            row_distance = None
+        else:
+            row_distance = 0.0
         row_label_mapping.append({
             "prediction_label": str(pred_row[0]),
             "gold_label": str(gold.rows[gold_row_index][0]),
             "status": "mapped",
             "tier": tier,
-            "edit_distance": round(row_distance, 6),
-            "confidence": round(1.0 - row_distance, 6),
+            "edit_distance": (
+                round(row_distance, 6)
+                if row_distance is not None
+                else None
+            ),
+            "confidence": (
+                round(1.0 - row_distance, 6)
+                if row_distance is not None
+                else None
+            ),
+            "mapping_reason": (
+                "unique_value_vector_fallback"
+                if tier == "value_fallback"
+                else None
+            ),
             "role": "row_key",
         })
-        if key_header_mapped:
+        if key_header_mapped and tier != "value_fallback":
             matched_cells += 1
         for column_index, header in enumerate(prediction_measure_headers, start=1):
             mapping = evaluation_measure_mapping.get(str(header), {})
