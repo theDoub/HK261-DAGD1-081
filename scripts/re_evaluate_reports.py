@@ -10,6 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.evaluate_gate2 import print_kpi_summary
 from src.evaluation.evaluator import categorize_error
 from src.format.parser import parse_csv_table, parse_table_text
 from src.metrics.table_metrics import (
@@ -115,14 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     updated = re_evaluate_report(args.report, args.tables_dir, args.output)
-    print(
-        f"[{updated.get('backend', 'model')}] "
-        f"parse_ok={updated['parse_success_rate']}% "
-        f"RMS-F1={updated['mean_rms_f1']} "
-        f"RNSS={updated['mean_rnss']} "
-        f"VR@5%={updated['mean_value_recall_at_5']} "
-        f"errors={updated['error_distribution']}"
-    )
+    print_kpi_summary(updated)
     return 0
 
 
