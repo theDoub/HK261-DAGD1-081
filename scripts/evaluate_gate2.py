@@ -15,13 +15,14 @@ import time
 from typing import Any, Dict, List, Optional, Sequence
 
 from src.data_loader.loader import ChartDataLoader, ChartDatasetItem
-from src.evaluation.evaluator import categorize_error
+from src.evaluation.evaluator import categorize_error, confirm_transpose
 from src.format.schema import TableSchema
 from src.metrics.table_metrics import (
     compute_rms_f1,
     compute_rnss,
     compute_value_recall_at_5,
 )
+from src.metrics.evaluation_table import build_evaluation_result
 from src.models.harness import (
     ClaudeVLMBackend,
     DePlotBackend,
@@ -189,6 +190,7 @@ def evaluate_gate2(
     sample_ids: Optional[Sequence[str]] = None,
     max_new_tokens: Optional[int] = None,
     output_format: str = "markdown",
+    model_name_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Runs Gate 2 evaluation across real ChartQA samples and computes RMS-F1."""
     if output_format not in {"markdown", "linearized"}:
@@ -271,6 +273,11 @@ def evaluate_gate2(
             raise ValueError("prompt_override must not be empty")
         active_prompt = prompt_override
 
+    if model_name_override is not None:
+        if not model_name_override.strip():
+            raise ValueError("model_name_override must not be empty")
+        model_name = model_name_override.strip()
+
     harness = build_harness(
         backend_name,
         device=device,
@@ -302,12 +309,35 @@ def evaluate_gate2(
             rms = compute_rms_f1(pred_table, gt_table)
             rnss = compute_rnss(pred_table, gt_table)
             recall = compute_value_recall_at_5(pred_table, gt_table)
+            evaluation_result = build_evaluation_result(pred_table, gt_table)
+            before_rms = compute_rms_f1(
+                pred_table, gt_table, allow_transpose=False
+            )
+            after_rms = (
+                compute_rms_f1(
+                    evaluation_result["evaluation_prediction"],
+                    gt_table,
+                    allow_transpose=False,
+                )
+                if evaluation_result["transpose_candidate"]
+                else dict(rms)
+            )
+            evaluation_result["transpose_confirmed"] = confirm_transpose(
+                evaluation_result,
+                before_rms,
+                after_rms,
+            )
+            evaluation_result["before_rms_f1"] = before_rms["f1"]
+            evaluation_result["after_rms_f1"] = after_rms["f1"]
         else:
             rms = {"precision": 0.0, "recall": 0.0, "f1": 0.0}
             rnss = 0.0
             recall = 0.0
+            evaluation_result = None
 
-        error_bucket = categorize_error(pred_table, gt_table, rms["f1"])
+        error_bucket = categorize_error(
+            pred_table, gt_table, rms["f1"], evaluation_result
+        )
 
         record = {
             "sample_id": sample_id,
@@ -322,6 +352,131 @@ def evaluate_gate2(
             "extraction_time_sec": round(elapsed, 3),
             "raw_text": extract_res.raw_text,
             "error_message": extract_res.error_message,
+            "header_mapping": (
+                evaluation_result["header_mapping"]
+                if evaluation_result is not None
+                else {}
+            ),
+            "row_label_mapping": (
+                evaluation_result["row_label_mapping"]
+                if evaluation_result is not None
+                else []
+            ),
+            "mapping_reason": (
+                evaluation_result["mapping_reason"]
+                if evaluation_result is not None
+                else None
+            ),
+            "transpose_mapping_complete": (
+                evaluation_result["transpose_mapping_complete"]
+                if evaluation_result is not None
+                else False
+            ),
+            "evaluation_triplet_count": (
+                evaluation_result["evaluation_triplet_count"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "gold_triplet_count": (
+                evaluation_result["gold_triplet_count"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "matched_value_count": (
+                evaluation_result["matched_value_count"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "numeric_value_similarity": (
+                evaluation_result["numeric_value_similarity"]
+                if evaluation_result is not None
+                else 0.0
+            ),
+            "transpose_candidate": (
+                evaluation_result["transpose_candidate"]
+                if evaluation_result is not None
+                else False
+            ),
+            "transpose_confirmed": (
+                evaluation_result["transpose_confirmed"]
+                if evaluation_result is not None
+                else False
+            ),
+            "matched_cells": (
+                evaluation_result["matched_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_cells": (
+                evaluation_result["missing_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_cells": (
+                evaluation_result["extra_cells"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "key_alias_mapped": (
+                evaluation_result["key_alias_mapped"]
+                if evaluation_result is not None
+                else False
+            ),
+            "header_mapped": (
+                evaluation_result["header_mapped"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "header_unmatched": (
+                evaluation_result["header_unmatched"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_rows": (
+                evaluation_result["missing_rows"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_rows": (
+                evaluation_result["extra_rows"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "missing_columns": (
+                evaluation_result["missing_columns"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "extra_columns": (
+                evaluation_result["extra_columns"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "unit_normalized": (
+                evaluation_result["unit_normalized"]
+                if evaluation_result is not None
+                else 0
+            ),
+            "unit_normalization": (
+                evaluation_result["unit_normalization"]
+                if evaluation_result is not None
+                else []
+            ),
+            "identity_conflicts": (
+                evaluation_result["identity_conflicts"]
+                if evaluation_result is not None
+                else []
+            ),
+            "before_rms_f1": (
+                evaluation_result["before_rms_f1"]
+                if evaluation_result is not None
+                else 0.0
+            ),
+            "after_rms_f1": (
+                evaluation_result["after_rms_f1"]
+                if evaluation_result is not None
+                else 0.0
+            ),
         }
         records.append(record)
 
@@ -457,6 +612,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Qwen output representation and parser (linearized is Qwen/OpenVLM only)",
     )
     parser.add_argument("--prompt-file", type=Path, help="UTF-8 file containing the exact prompt to use")
+    parser.add_argument("--model-name", default=None, help="Optional model name override for the selected backend")
     parser.add_argument(
         "--sample-ids-file",
         type=Path,
@@ -487,6 +643,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sample_ids=sample_ids,
         max_new_tokens=args.max_new_tokens,
         output_format=args.output_format,
+        model_name_override=args.model_name,
     )
 
     print_kpi_summary(summary)
