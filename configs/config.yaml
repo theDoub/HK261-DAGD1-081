@@ -16,7 +16,8 @@ data:
 deplot:
   model_name_or_path: "google/deplot"
   max_new_tokens: 512
-  prompt: "Generate underlying data table of the figure below:"
+  prompt: |
+    Transcribe the chart as a complete table. Preserve visible titles, category and axis labels, legend labels, and plotted values. Follow the chart's structure and include each plotted row and value exactly once. Do not duplicate, omit, or invent labels, rows, or values. Keep values numeric and units in headers. Return only the table.
 
 # Module B5: Hosted vision API backends. API keys are read from environment.
 api_vlm:

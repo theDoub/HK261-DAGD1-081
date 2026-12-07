@@ -10,6 +10,18 @@ from transformers import (
     AutoProcessor,
     Pix2StructForConditionalGeneration,
 )
+import yaml
+
+
+def load_default_prompt() -> str:
+    """Loads the configured DePlot prompt."""
+    config_path = Path(__file__).resolve().parents[2] / "configs" / "config.yaml"
+    with config_path.open("r", encoding="utf-8") as config_file:
+        config = yaml.safe_load(config_file) or {}
+    prompt = config.get("deplot", {}).get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError(f"Missing non-empty deplot.prompt in {config_path}")
+    return prompt
 
 
 class DePlotHarness:
@@ -19,16 +31,18 @@ class DePlotHarness:
 
     MODEL_NAME = "google/deplot"
 
-    PROMPT = "Generate underlying data table of the figure below:"
-
     def __init__(
         self,
         model_name: str = MODEL_NAME,
         device: str | None = None,
         max_new_tokens: int = 512,
+        prompt: str | None = None,
     ):
         self.model_name = model_name
         self.max_new_tokens = max_new_tokens
+        self.prompt = prompt if prompt is not None else load_default_prompt()
+        if not self.prompt.strip():
+            raise ValueError("DePlot prompt must not be empty")
 
         if device is None:
             device = (
@@ -53,7 +67,11 @@ class DePlotHarness:
         self.model.eval()
 
     @torch.inference_mode()
-    def predict(self, image_path: str | Path) -> str:
+    def predict(
+        self,
+        image_path: str | Path,
+        prompt: str | None = None,
+    ) -> str:
         """
         Generate a table representation from a chart image.
 
@@ -75,7 +93,7 @@ class DePlotHarness:
 
             inputs = self.processor(
                 images=image,
-                text=self.PROMPT,
+                text=prompt if prompt is not None else self.prompt,
                 return_tensors="pt",
             )
 

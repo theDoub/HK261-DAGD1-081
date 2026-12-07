@@ -292,13 +292,11 @@ def parse_csv_table(text: str) -> TableSchema:
 
 
 def _parse_explicit_linearized(lines: List[str]) -> TableSchema:
-    """Strictly parses the explicit Linearized DePlot token grammar."""
-    if not lines or lines[-1] != "<END>":
-        raise ValueError("Malformed linearized table: missing exactly closing <END>")
-
-    end_count = sum(line == "<END>" for line in lines)
-    if end_count != 1:
-        raise ValueError("Malformed linearized table: expected exactly one <END>")
+    """Parses explicit Linearized DePlot output without repairing table rows."""
+    end_count = sum(line.upper() == "<END>" for line in lines)
+    has_end = bool(lines and lines[-1].upper() == "<END>")
+    if end_count > 1 or (end_count == 1 and not has_end):
+        raise ValueError("Malformed linearized table: expected one final <END>")
 
     title = ""
     columns: List[str] = []
@@ -307,22 +305,23 @@ def _parse_explicit_linearized(lines: List[str]) -> TableSchema:
     unit_records: List[Dict[str, Any]] = []
     seen_start = False
 
-    for line in lines[:-1]:
+    content_lines = lines[:-1] if has_end else lines
+    for line in content_lines:
         if re.search(r"<SNEW_ROW>", line, re.IGNORECASE):
             raise ValueError(
                 "Malformed linearized table: unknown row token <SNEW_ROW>"
             )
 
-        if line.startswith("TITLE |"):
+        if re.match(r"^TITLE\s*\|", line, re.IGNORECASE):
             title = line.split("|", 1)[1].strip()
             continue
 
-        if line.startswith("<START>"):
+        if line.upper().startswith("<START>"):
             if seen_start:
                 raise ValueError("Malformed linearized table: duplicate <START>")
             seen_start = True
             payload = line[len("<START>"):].strip()
-            if payload.startswith("TITLE |"):
+            if re.match(r"^TITLE\s*\|", payload, re.IGNORECASE):
                 title = payload.split("|", 1)[1].strip()
             elif payload:
                 if columns:
@@ -335,7 +334,7 @@ def _parse_explicit_linearized(lines: List[str]) -> TableSchema:
                 columns = [normalize_header(part) for part in header_parts]
             continue
 
-        if line.startswith("<NEW_ROW>"):
+        if line.upper().startswith("<NEW_ROW>"):
             payload = line[len("<NEW_ROW>"):].strip()
             if not payload:
                 raise ValueError("Malformed linearized table: <NEW_ROW> has no values")
@@ -383,6 +382,10 @@ def _parse_explicit_linearized(lines: List[str]) -> TableSchema:
         raise ValueError("Malformed linearized table: missing <START>")
     if not columns:
         raise ValueError("Malformed linearized table: missing header row")
+    if not has_end and not rows:
+        raise ValueError(
+            "Malformed linearized table: missing <END> after an empty table"
+        )
 
     return TableSchema(
         title=title,
@@ -435,8 +438,16 @@ def parse_deplot_linearized(text: str) -> TableSchema:
         if line.strip()
     ]
 
-    if re.search(r"<(?:START|NEW_ROW|END|SNEW_ROW)>", normalized_text):
-        return _parse_explicit_linearized(lines)
+    normalized_lines = [
+        re.sub(r"^NEW_ROW(?=\s|$)", "<NEW_ROW>", line, flags=re.IGNORECASE)
+        for line in lines
+    ]
+    if re.search(
+        r"<(?:START|NEW_ROW|END|SNEW_ROW)>|^\s*NEW_ROW\b",
+        normalized_text,
+        re.IGNORECASE | re.MULTILINE,
+    ):
+        return _parse_explicit_linearized(normalized_lines)
 
     title = ""
     columns: List[str] = []
@@ -448,17 +459,17 @@ def parse_deplot_linearized(text: str) -> TableSchema:
         if line == "<END>":
             break
 
-        if line.startswith("TITLE |"):
+        if re.match(r"^TITLE\s*\|", line, re.IGNORECASE):
             title = line.split("|", 1)[1].strip()
             continue
 
-        if line.startswith("<START>"):
+        if line.upper().startswith("<START>"):
             line = line[len("<START>"):].strip()
-            if line.startswith("TITLE |"):
+            if re.match(r"^TITLE\s*\|", line, re.IGNORECASE):
                 title = line.split("|", 1)[1].strip()
                 continue
 
-        is_data_row = line.startswith("<NEW_ROW>")
+        is_data_row = line.upper().startswith("<NEW_ROW>")
 
         if is_data_row:
             line = line[len("<NEW_ROW>"):].strip()
@@ -524,8 +535,9 @@ def parse_table_text(text: str, fmt: str = "auto") -> TableSchema:
 
     raw_text = text if isinstance(text, str) else str(text)
     if fmt == "auto" and re.search(
-        r"<(?:START|NEW_ROW|END|SNEW_ROW)>|<0x0A>",
+        r"<(?:START|NEW_ROW|END|SNEW_ROW)>|<0x0A>|\bNEW_ROW\b",
         raw_text,
+        re.IGNORECASE,
     ):
         return parse_deplot_linearized(raw_text)
     if fmt == "auto":
@@ -533,7 +545,7 @@ def parse_table_text(text: str, fmt: str = "auto") -> TableSchema:
             (line.strip() for line in raw_text.splitlines() if line.strip()),
             "",
         )
-        if first_nonempty.startswith("TITLE |"):
+        if re.match(r"^TITLE\s*\|", first_nonempty, re.IGNORECASE):
             return parse_deplot_linearized(raw_text)
 
     cleaned = strip_markdown_codeblocks(text)

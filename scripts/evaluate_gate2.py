@@ -115,8 +115,23 @@ def build_harness(
         )
 
     if backend_lower == "deplot":
-        backend = DePlotBackend(device=None if device == "auto" else device)
-        return VLMTableHarness(backend=backend, target_format="deplot")
+        deplot_config: Dict[str, Any] = {}
+        config_file = Path("configs/config.yaml")
+        if config_file.exists():
+            with config_file.open("r", encoding="utf-8") as handle:
+                deplot_config = (yaml.safe_load(handle) or {}).get("deplot", {})
+        deplot_prompt = prompt or deplot_config.get("prompt")
+        backend = DePlotBackend(
+            device=None if device == "auto" else device,
+            model_name=deplot_config.get("model_name_or_path", "google/deplot"),
+            max_new_tokens=deplot_config.get("max_new_tokens", 512),
+            prompt=deplot_prompt,
+        )
+        return VLMTableHarness(
+            backend=backend,
+            target_format="deplot",
+            prompt=deplot_prompt,
+        )
 
     elif backend_lower in {"qwen", "open_vlm"}:
         if quantization == "4bit":
@@ -230,14 +245,18 @@ def evaluate_gate2(
     config_file = Path("configs/config.yaml")
     backend_lower = backend_name.lower()
     cfg: Dict[str, Any] = {}
-    if config_file.exists() and backend_lower in {"qwen", "open_vlm", "gemini", "claude"}:
+    if config_file.exists() and backend_lower in {"qwen", "open_vlm", "gemini", "claude", "deplot"}:
         with open(config_file, "r", encoding="utf-8") as f:
             cfg = yaml.safe_load(f) or {}
 
+    deplot_config = cfg.get("deplot", {})
     qwen_config = cfg.get("qwen", {})
     api_config = cfg.get("api_vlm", {})
     model_name: Optional[str] = None
-    if backend_lower in {"qwen", "open_vlm"}:
+    if backend_lower == "deplot":
+        model_name = deplot_config.get("model_name_or_path", "google/deplot")
+        active_prompt = deplot_config.get("prompt")
+    elif backend_lower in {"qwen", "open_vlm"}:
         model_name = qwen_config.get("model_name_or_path")
         if output_format == "linearized":
             active_prompt = (
@@ -336,7 +355,11 @@ def evaluate_gate2(
             evaluation_result = None
 
         error_bucket = categorize_error(
-            pred_table, gt_table, rms["f1"], evaluation_result
+            pred_table,
+            gt_table,
+            rms["f1"],
+            evaluation_result,
+            raw_text=extract_res.raw_text,
         )
 
         record = {

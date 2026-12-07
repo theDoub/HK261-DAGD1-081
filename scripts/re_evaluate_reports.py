@@ -69,7 +69,12 @@ def re_evaluate_report(
             rnss = 0.0
             vr5 = 0.0
 
-        err_cat = categorize_error(pred_table if parse_ok else None, gt_table, rms["f1"])
+        err_cat = categorize_error(
+            pred_table if parse_ok else None,
+            gt_table,
+            rms["f1"],
+            raw_text=raw_text,
+        )
         error_dist[err_cat] = error_dist.get(err_cat, 0) + 1
 
         precisions.append(rms["precision"])

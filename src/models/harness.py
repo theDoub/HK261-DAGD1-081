@@ -261,6 +261,7 @@ class DePlotBackend(BaseExtractionBackend):
         **model_kwargs: Any,
     ) -> None:
         self._predictor = predictor
+        self._model: Optional[Any] = None
         self._model_kwargs = model_kwargs
         self._initialization_error: Optional[str] = None
 
@@ -282,8 +283,11 @@ class DePlotBackend(BaseExtractionBackend):
             except Exception as error:
                 self._initialization_error = str(error) or type(error).__name__
                 raise
+            self._model = model
             self._predictor = model.predict
 
+        if self._model is not None:
+            return self._model.predict(image_path, prompt=prompt)
         return self._predictor(image_path)
 
 

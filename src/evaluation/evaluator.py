@@ -51,12 +51,14 @@ def categorize_error(
     gt_table: TableSchema,
     f1_score: float,
     evaluation_result: Optional[Dict[str, Any]] = None,
+    raw_text: Optional[str] = None,
 ) -> str:
     """Classifies extraction failures into actionable diagnosis buckets.
 
     Buckets:
         - 'none': Successful extraction (F1 >= 0.8).
-        - 'missing_data': Model produced no table or completely empty rows.
+        - 'missing_data': Model produced no output or a table with no data rows.
+        - 'parse_error': Non-empty model output could not be parsed as a table.
         - 'header_mismatch': Low column name overlap with ground-truth.
         - 'structural_error': Significant mismatch in row/column count or grid shape.
         - 'numeric_error': Structure is aligned but numerical values are inaccurate.
@@ -69,7 +71,10 @@ def categorize_error(
     Returns:
         str: Error category string.
     """
-    if pred_table is None or len(pred_table.rows) == 0 or len(pred_table.columns) == 0:
+    if pred_table is None:
+        return "parse_error" if raw_text and raw_text.strip() else "missing_data"
+
+    if len(pred_table.rows) == 0 or len(pred_table.columns) == 0:
         return "missing_data"
 
     if f1_score >= 0.8:
@@ -174,7 +179,13 @@ class PipelineEvaluator:
 
         # Step 3: Categorize Error
         error_bucket = (
-            categorize_error(pred_table, gt_table, rms["f1"], evaluation_result)
+            categorize_error(
+                pred_table,
+                gt_table,
+                rms["f1"],
+                evaluation_result,
+                raw_text=extract_res.raw_text,
+            )
             if gt_table is not None
             else "missing_data"
         )
@@ -406,6 +417,7 @@ class PipelineEvaluator:
         by_complexity: Dict[str, List[float]] = {}
         error_distribution: Dict[str, int] = {
             "missing_data": 0,
+            "parse_error": 0,
             "header_mismatch": 0,
             "structural_error": 0,
             "numeric_error": 0,
