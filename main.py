@@ -127,12 +127,15 @@ def build_extraction_harness(
 
     if backend_name == "deplot":
         deplot_config = config.get("deplot", {})
+        deplot_prompt = deplot_config.get("prompt")
         return VLMTableHarness(
             backend=DePlotBackend(
                 model_name=deplot_config.get("model_name_or_path", "google/deplot"),
                 max_new_tokens=deplot_config.get("max_new_tokens", 512),
+                prompt=deplot_prompt,
             ),
             target_format="deplot",
+            prompt=deplot_prompt,
         )
 
     if backend_name == "qwen":
